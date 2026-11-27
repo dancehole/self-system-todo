@@ -1,0 +1,73 @@
+Windows 下有**两种启动方式**，开发用方式一，日常使用推荐方式二。
+
+## 前置：启动 MySQL
+
+项目连接 `localhost:3306`，库名 `self_system`，账号在 [.env](file:///e:/code/1_Developing/Self-system/Self-system-todo/backend/.env)（root / root）。MySQL 需要你先手动启动（你装在 `D:\DevEnv\mysql`）。
+
+## 方式一：开发模式（前后端分开，改代码热更新）
+
+需要开**两个** PowerShell 窗口。
+
+窗口 1 启动后端（端口 8011）：
+
+```powershell
+cd e:\code\1_Developing\Self-system\Self-system-todo\backend
+.\.venv\Scripts\Activate.ps1
+python main.py
+```
+
+窗口 2 启动前端（端口 3002，通过 vite 代理转发 `/api/todo` 到 8011）：
+
+```powershell
+cd e:\code\1_Developing\Self-system\Self-system-todo\frontend
+npm run dev
+```
+
+浏览器打开 http://localhost:3002
+
+## 方式二：单端口模式（构建后由后端直接托管）
+
+后端会读取 `frontend/dist` 做静态托管（main.py 里 `FRONTEND_DIST`），所以只需一个进程：
+
+```powershell
+cd e:\code\1_Developing\Self-system\Self-system-todo\frontend
+npm run build
+
+cd ..\backend
+.\.venv\Scripts\Activate.ps1
+python main.py
+```
+
+浏览器打开 http://localhost:8011 （前端页面和 API 同端口）
+
+## 首次全新环境（重装系统或换机器时才需要）
+
+```powershell
+# 后端
+cd e:\code\1_Developing\Self-system\Self-system-todo\backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# 前端
+cd ..\frontend
+npm install
+```
+
+## 常用排查命令
+
+```powershell
+# 看端口是否被占用
+Get-NetTCPConnection -LocalPort 8011,3002 -State Listen
+
+# 强杀占用进程（例如 8011 旧进程）
+Get-NetTCPConnection -LocalPort 8011 -State Listen | Stop-Process -Force
+
+# 验证后端活着
+Invoke-RestMethod http://127.0.0.1:8011/api/todo/lists/
+```
+
+两个注意点：
+
+- PowerShell 默认禁止执行脚本，`Activate.ps1` 报错时先跑一次 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`，或者直接用 `.\.venv\Scripts\python.exe main.py` 跳过激活。
+- 8011 是硬编码端口（`uvicorn.run(app, host="0.0.0.0", port=8011)`），前端代理和端口都写在 [vite.config.js](file:///e:/code/1_Developing/Self-system/Self-system-todo/frontend/vite.config.js)，改端口要两处一起改。

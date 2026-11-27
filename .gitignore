@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+*.sqlite3
+
+# Node / 前端
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# 本地配置
+.env
+.env.local
+backend/.env
+
+# 知识库数据（本地 .notebooks 目录不入库）
+.notebooks/
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 日志 / 备份
+*.log
+*.bak
+*.sql.bak
+self_system_*.sql
