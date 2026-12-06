@@ -160,7 +160,7 @@ class TodoNote(Base):
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     scope = Column(String(10), nullable=False, index=True, comment="范围: year/month/week")
     period = Column(String(20), nullable=False, index=True, comment="周期: 2026 / 2026-11 / 2026-W45")
-    kind = Column(String(10), nullable=False, comment="类型: plan/summary/goal/review")
+    kind = Column(String(10), nullable=False, comment="类型: note（计划与总结合并）")
     content = Column(Text, nullable=True, comment="内容，支持markdown")
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment="更新时间")

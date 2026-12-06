@@ -172,6 +172,17 @@ def get_tasks(
         query = query.filter(models.TodoTask.list_id == list_id)
     if unscheduled:
         query = query.filter(models.TodoTask.planned_time.is_(None))
+
+    # 排除"只记录"清单的任务（收集箱/显式指定 list_id 时不受影响）
+    if not inbox and not unscheduled and list_id is None:
+        record_ids = _record_list_ids(db)
+        if record_ids:
+            query = query.filter(
+                or_(
+                    models.TodoTask.list_id.is_(None),
+                    models.TodoTask.list_id.notin_(record_ids)
+                )
+            )
     if keyword:
         # 转义 LIKE 通配符，避免用户输入 % _ 触发全表匹配
         escaped = keyword.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -323,7 +334,7 @@ def get_year_stats(db: Session, year: int, list_ids: Optional[List[int]] = None)
 # ==================== 计划/总结笔记 ====================
 
 _NOTE_SCOPES = {"year", "month", "week"}
-_NOTE_KINDS = {"plan", "summary", "goal", "review"}
+_NOTE_KINDS = {"note"}
 
 def get_periodic_notes(db: Session, scope: str, period: str) -> List[models.TodoNote]:
     return db.query(models.TodoNote).filter(
@@ -349,25 +360,23 @@ def upsert_periodic_note(db: Session, scope: str, period: str, kind: str, conten
     db.refresh(note)
     return note
 
-# 年度十二宫格：某年 12 个月的 goal/review
+# 年度十二宫格：某年 12 个月的「计划与总结」（统一 kind=note）
 def get_month_overview(db: Session, year: int) -> List[dict]:
-    prefix = f"{year}-%02d"
     notes = db.query(models.TodoNote).filter(
         and_(
             models.TodoNote.scope == "month",
-            models.TodoNote.kind.in_(["goal", "review"]),
+            models.TodoNote.kind == "note",
             models.TodoNote.period.like(f"{year}-%"),
         )
     ).all()
 
-    lookup = {(n.period, n.kind): n.content for n in notes}
+    lookup = {n.period: n.content for n in notes}
     result = []
     for m in range(1, 13):
         period = f"{year}-{m:02d}"
         result.append({
             "period": period,
-            "goal": lookup.get((period, "goal")),
-            "review": lookup.get((period, "review")),
+            "content": lookup.get(period),
         })
     return result
 
@@ -553,6 +562,7 @@ def get_workbench(db: Session, day: datetime, list_ids: Optional[List[int]] = No
         models.TodoTask.status != schemas.TaskStatus.COMPLETED,
         models.TodoTask.status != schemas.TaskStatus.ABANDONED,
         models.TodoTask.status != schemas.TaskStatus.SUSPENDED,
+        models.TodoTask.status != schemas.TaskStatus.PARTIAL_COMPLETED,
         models.TodoTask.is_template == False
     ]
     if list_ids is not None:
@@ -575,14 +585,37 @@ def get_workbench(db: Session, day: datetime, list_ids: Optional[List[int]] = No
     day_tasks.sort(key=sort_key)
     completed = [t for t in day_tasks if t.status == schemas.TaskStatus.COMPLETED]
 
+    # 挂起任务：完成部分挂起 + 已挂起停滞，不限制 planned_time 是否过期
+    suspended_filters = [
+        models.TodoTask.is_archived == False,
+        models.TodoTask.parent_id.is_(None),
+        models.TodoTask.status.in_([
+            schemas.TaskStatus.PARTIAL_COMPLETED,
+            schemas.TaskStatus.SUSPENDED,
+        ]),
+        models.TodoTask.is_template == False
+    ]
+    if list_ids is not None:
+        suspended_filters.append(models.TodoTask.list_id.in_(list_ids))
+    _exclude_record_lists(db, suspended_filters)
+    suspended = (
+        db.query(models.TodoTask)
+        .filter(and_(*suspended_filters))
+        .order_by(models.TodoTask.planned_time.asc())
+        .limit(50)
+        .all()
+    )
+
     return {
         "date": day.date().isoformat(),
         "tasks": day_tasks,
         "overdue": overdue,
+        "suspended": suspended,
         "stats": {
             "total": len(day_tasks),
             "completed": len(completed),
             "overdue": len(overdue),
+            "suspended": len(suspended),
             "progress": round(len(completed) / len(day_tasks) * 100) if day_tasks else 0
         }
     }

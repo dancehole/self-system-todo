@@ -149,6 +149,7 @@ def get_workbench(
         "date": data["date"],
         "tasks": [TaskResponse.model_validate(t) for t in data["tasks"]],
         "overdue": [TaskResponse.model_validate(t) for t in data["overdue"]],
+        "suspended": [TaskResponse.model_validate(t) for t in data["suspended"]],
         "stats": data["stats"]
     }
 
@@ -459,8 +460,8 @@ def upsert_note(data: NoteUpsert, db: Session = Depends(get_db)):
     """保存（创建或更新）一条计划/总结笔记"""
     if data.scope not in {"year", "month", "week"}:
         raise HTTPException(status_code=422, detail="scope 必须是 year/month/week")
-    if data.kind not in {"plan", "summary", "goal", "review"}:
-        raise HTTPException(status_code=422, detail="kind 必须是 plan/summary/goal/review")
+    if data.kind != "note":
+        raise HTTPException(status_code=422, detail="kind 必须是 note")
     return crud.upsert_periodic_note(db=db, scope=data.scope, period=data.period, kind=data.kind, content=data.content or "")
 
 # ==================== 统计API ====================

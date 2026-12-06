@@ -5,6 +5,10 @@
     </Teleport>
 
     <Teleport to="#cal-tools">
+      <el-button size="small" @click="overviewVisible = true">
+        <el-icon><DataAnalysis /></el-icon>
+        总结
+      </el-button>
       <ListFilter
         :lists="lists"
         :selected="filterState.selectedListIds"
@@ -15,41 +19,52 @@
       <el-button circle size="small" @click="shiftYear(-1)">
         <el-icon><ArrowLeft /></el-icon>
       </el-button>
-      <span class="year-label">{{ year }}</span>
+      <el-date-picker
+        v-model="pickerYear"
+        type="year"
+        size="small"
+        format="YYYY年"
+        value-format="YYYY"
+        :shortcuts="yearShortcuts"
+        @change="onYearPick"
+      />
       <el-button circle size="small" @click="shiftYear(1)">
         <el-icon><ArrowRight /></el-icon>
       </el-button>
-      <el-button size="small" @click="goThisYear">今年</el-button>
     </Teleport>
 
-    <!-- 年度计划与总结 -->
-    <NotesPanel
-      title="年度计划与总结"
-      scope="year"
-      :period="String(year)"
-      :kinds="yearNoteKinds"
-      :default-open="true"
-    />
-
-    <!-- 全年汇总 -->
-    <div class="summary-row" v-loading="loading">
-      <div class="summary-card">
-        <span class="summary-num">{{ yearTotal }}</span>
-        <span class="summary-label">全年任务</span>
+    <!-- 年度总结抽屉 -->
+    <el-drawer v-model="overviewVisible" :with-header="false" size="520px" destroy-on-close>
+      <div class="drawer-inner">
+        <div class="drawer-title">年度总结 · 数据看板</div>
+        <div class="stats-panel" v-loading="loading">
+          <div class="stats-grid">
+            <div class="stat-card total"><div class="stat-value">{{ periodStats.total }}</div><div class="stat-label">制定任务</div></div>
+            <div class="stat-card ontime"><div class="stat-value">{{ periodStats.onTime }}</div><div class="stat-label">按时完成</div><div class="stat-sub">{{ periodStats.onTimeRate }}%</div></div>
+            <div class="stat-card latedone"><div class="stat-value">{{ periodStats.lateDone }}</div><div class="stat-label">逾期完成</div></div>
+            <div class="stat-card overdue"><div class="stat-value">{{ periodStats.overduePending }}</div><div class="stat-label">逾期未完成</div></div>
+            <div class="stat-card completion"><div class="stat-value">{{ periodStats.completionRate }}%</div><div class="stat-label">完成率</div></div>
+          </div>
+          <div class="stats-progress" v-if="periodStats.total">
+            <div class="progress-bar">
+              <div class="segment ontime-seg" :style="{ width: periodStats.onTimeRate + '%' }"></div>
+              <div class="segment late-seg" :style="{ width: periodStats.lateDone / periodStats.total * 100 + '%' }"></div>
+              <div class="segment pending-seg" :style="{ width: (periodStats.overduePending / periodStats.total * 100) + '%' }"></div>
+            </div>
+            <div class="progress-legend">
+              <span class="legend-item"><i class="dot ontime"></i>按时</span>
+              <span class="legend-item"><i class="dot late"></i>逾期完成</span>
+              <span class="legend-item"><i class="dot pending"></i>逾期未完成</span>
+            </div>
+          </div>
+        </div>
+        <NotesPanel
+          title="计划与总结"
+          scope="year"
+          :period="String(year)"
+        />
       </div>
-      <div class="summary-card">
-        <span class="summary-num done">{{ yearCompleted }}</span>
-        <span class="summary-label">已完成</span>
-      </div>
-      <div class="summary-card">
-        <span class="summary-num">{{ completionRate }}%</span>
-        <span class="summary-label">完成率</span>
-      </div>
-      <div class="summary-card">
-        <span class="summary-num best">{{ bestMonthLabel }}</span>
-        <span class="summary-label">完成最多</span>
-      </div>
-    </div>
+    </el-drawer>
 
     <!-- 12 个月柱状对比 -->
     <div class="chart-card">
@@ -113,28 +128,27 @@
         </div>
         <div class="card-goal" @click.stop="openOverview(m)">
           <el-icon class="goal-icon"><Aim /></el-icon>
-          <span class="goal-text" :class="{ empty: !overview(m).goal }">
+          <span class="goal-text" :class="{ empty: !overview(m).content }">
             {{ goalPreview(m) }}
           </span>
-          <el-tag v-if="overview(m).review" size="small" type="success" effect="plain">已复盘</el-tag>
+          <el-tag v-if="overview(m).content" size="small" type="success" effect="plain">已记录</el-tag>
         </div>
         <div class="card-foot">完成 {{ m.completed }} · 共 {{ m.total }}</div>
       </div>
     </div>
 
-    <!-- 月度目标 / 完成情况编辑 -->
+    <!-- 月度「计划与总结」编辑 -->
     <el-dialog
-      v-model="overviewVisible"
+      v-model="monthDialogVisible"
       :title="`${overviewPeriod} 目标与完成情况`"
       width="560px"
       destroy-on-close
+      @closed="load"
     >
       <NotesPanel
-        title="月度目标与复盘"
+        title="计划与总结"
         scope="month"
         :period="overviewPeriod"
-        :kinds="monthNoteKinds"
-        :default-open="true"
       />
     </el-dialog>
   </div>
@@ -144,7 +158,7 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft, ArrowRight, Aim } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, Aim, DataAnalysis, Close } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
 import { taskApi, periodicNoteApi, listApi } from '../utils/api'
 import NotesPanel from '../components/NotesPanel.vue'
@@ -154,22 +168,46 @@ import { filterState, setListFilter, setInboxOnly, matchesTaskFilter } from '../
 const router = useRouter()
 const loading = ref(false)
 const year = ref(dayjs().year())
+const pickerYear = ref(String(dayjs().year()))
+const yearShortcuts = [
+  { text: '今年', value: () => String(dayjs().year()) },
+  { text: '去年', value: () => String(dayjs().year() - 1) },
+  { text: '明年', value: () => String(dayjs().year() + 1) },
+]
 const months = ref([])
 const overviews = ref([])
 const overviewVisible = ref(false)
+const navVisible = ref(false)  // 保留占位，已不再使用
+const monthDialogVisible = ref(false)
 const overviewPeriod = ref('')
+const yearTasks = ref([])
 
 const lists = ref([])
 
-const yearNoteKinds = [
-  { key: 'plan', label: '年度计划', placeholder: '今年的整体目标、关键计划…支持 Markdown' },
-  { key: 'summary', label: '年度总结', placeholder: '年底回顾：收获、遗憾、明年展望…' }
-]
-
-const monthNoteKinds = [
-  { key: 'goal', label: '月度总目标', placeholder: '这个月最想完成的目标…' },
-  { key: 'review', label: '完成情况', placeholder: '实际完成情况、得失复盘…' }
-]
+// 年度数据看板
+const periodStats = computed(() => {
+  const list = yearTasks.value.filter(t => t.planned_time)
+  const total = list.length
+  const today = dayjs()
+  let onTime = 0, lateDone = 0, overduePending = 0
+  for (const t of list) {
+    const due = dayjs(t.planned_time).endOf('day')
+    if (t.status === '已完成') {
+      const done = dayjs(t.end_time || t.updated_at)
+      if (done.isBefore(due) || done.isSame(due)) onTime++
+      else lateDone++
+    } else if (due.isBefore(today.endOf('day'))) {
+      overduePending++
+    }
+  }
+  const completed = onTime + lateDone
+  return {
+    total, onTime, lateDone, completed, overduePending,
+    completionRate: total ? Math.round(completed / total * 100) : 0,
+    overdueRate: total ? Math.round((lateDone + overduePending) / total * 100) : 0,
+    onTimeRate: total ? Math.round(onTime / total * 100) : 0,
+  }
+})
 
 const maxTotal = computed(() =>
   Math.max(1, ...months.value.map(m => m.total))
@@ -209,20 +247,20 @@ async function load() {
   loading.value = true
   try {
     const hasFilter = filterState.selectedListIds.length > 0 || filterState.inboxOnly
+    const start = `${year.value}-01-01`
+    const end = `${year.value + 1}-01-01`
     if (hasFilter) {
-      // 复用日期范围接口，在前端对收集箱与清单取并集，保持三个日历视图一致
       const params = {}
       if (filterState.selectedListIds.length > 0) {
         params.list_id = filterState.selectedListIds
         params.include_inbox = filterState.inboxOnly
       }
-      const start = `${year.value}-01-01`
-      const end = `${year.value + 1}-01-01`
       const [active, archived] = await Promise.all([
         taskApi.getRange(start, end, params),
         taskApi.getRange(start, end, { ...params, archived: true })
       ])
       const filtered = [...active, ...archived].filter(matchesTaskFilter)
+      yearTasks.value = filtered
       months.value = Array.from({ length: 12 }, (_, index) => {
         const monthTasks = filtered.filter(t => dayjs(t.planned_time).month() === index)
         return {
@@ -234,6 +272,8 @@ async function load() {
     } else {
       const data = await taskApi.getYearStats(year.value)
       months.value = data.months
+      const all = await taskApi.getRange(start, end)
+      yearTasks.value = all.filter(t => !t.is_template)
     }
     const ov = await periodicNoteApi.yearOverview(year.value)
     overviews.value = ov.months
@@ -251,19 +291,19 @@ async function loadLists() {
 }
 
 function overview(m) {
-  return overviews.value.find(o => o.period === `${year.value}-${String(m.month).padStart(2, '0')}`) || { goal: '', review: '' }
+  return overviews.value.find(o => o.period === `${year.value}-${String(m.month).padStart(2, '0')}`) || { content: '' }
 }
 
 function goalPreview(m) {
-  const goal = overview(m).goal
-  if (!goal) return '设定月度目标'
-  const plain = goal.replace(/[#>*`\-\[\]]/g, '').replace(/\s+/g, ' ').trim()
+  const content = overview(m).content
+  if (!content) return '设定月度计划与总结'
+  const plain = content.replace(/[#>*`\-\[\]]/g, '').replace(/\s+/g, ' ').trim()
   return plain.length > 26 ? plain.slice(0, 26) + '…' : plain
 }
 
 function openOverview(m) {
   overviewPeriod.value = `${year.value}-${String(m.month).padStart(2, '0')}`
-  overviewVisible.value = true
+  monthDialogVisible.value = true
 }
 
 // 单击/双击消歧：单击延迟跳转，双击取消跳转改为设定月度目标
@@ -280,11 +320,35 @@ function onCardDblclick(m) {
 
 function shiftYear(delta) {
   year.value += delta
+  pickerYear.value = String(year.value)
   load()
 }
 
 function goThisYear() {
   year.value = dayjs().year()
+  pickerYear.value = String(year.value)
+  load()
+}
+
+function pickThisYear() {
+  year.value = dayjs().year()
+  pickerYear.value = String(year.value)
+  load()
+}
+
+function onYearPick(v) {
+  if (!v) return
+  year.value = parseInt(v, 10)
+  load()
+}
+
+function navGoto(which) {
+  const now = dayjs().year()
+  if (which === 'this') year.value = now
+  else if (which === 'prev') year.value -= 1
+  else if (which === 'next') year.value += 1
+  pickerYear.value = String(year.value)
+  navVisible.value = false
   load()
 }
 
@@ -308,47 +372,135 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-.year-label {
-  font-size: 18px;
-  font-weight: 600;
-  min-width: 64px;
-  text-align: center;
-}
-
-/* 汇总 */
-.summary-row {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.summary-card {
+.nav-inline-panel {
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: 10px;
   padding: 14px 16px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: navSlide 0.18s ease-out;
+}
+@keyframes navSlide {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.nav-inline-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 600;
+}
+.nav-close {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 16px;
+}
+.nav-close:hover { color: var(--primary-color); }
+
+.nav-current {
+  font-size: 14px;
+  color: var(--text-primary);
+  padding: 10px 12px;
+  background: var(--bg-secondary, #f5f7fa);
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-
-.summary-num {
-  font-size: 24px;
-  font-weight: 600;
-}
-
-.summary-num.done { color: var(--success-color); }
-
-.summary-num.best {
-  font-size: 18px;
-  color: var(--primary-color);
-}
-
-.summary-label {
+.nav-current-sub {
   font-size: 12px;
   color: var(--text-secondary);
 }
+.nav-actions {
+  display: flex;
+  gap: 8px;
+}
+.nav-actions .el-button {
+  flex: 1;
+}
+.nav-inline-panel .el-date-picker {
+  width: 100%;
+}
+
+/* 汇总 */
+/* 数据看板 */
+.drawer-inner {
+  padding: 20px 22px 24px;
+  height: 100%;
+  overflow-y: auto;
+}
+.drawer-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 16px;
+}
+.stats-panel {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  margin: 0 0 20px 0;
+}
+.stats-header {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 12px;
+}
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.stat-card {
+  background: var(--bg-page);
+  border-radius: 8px;
+  padding: 12px 14px;
+  text-align: center;
+  border: 1px solid var(--border-color);
+}
+.stat-card .stat-value { font-size: 24px; font-weight: 700; line-height: 1.2; color: var(--text-primary); }
+.stat-card .stat-label { font-size: 12px; color: var(--text-secondary); margin-top: 4px; }
+.stat-card .stat-sub { font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-top: 2px; }
+.stat-card.ontime .stat-value { color: var(--success-color, #52c41a); }
+.stat-card.latedone .stat-value { color: var(--warning-color, #faad14); }
+.stat-card.overdue .stat-value { color: var(--danger-color, #ff4d4f); }
+.stat-card.completion .stat-value { color: var(--primary-color, #1677ff); }
+.stats-progress { margin-top: 14px; }
+.progress-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-page);
+}
+.progress-bar .segment { height: 100%; min-width: 1px; transition: width 0.3s; }
+.progress-bar .ontime-seg { background: var(--success-color, #52c41a); }
+.progress-bar .late-seg { background: var(--warning-color, #faad14); }
+.progress-bar .pending-seg { background: var(--danger-color, #ff4d4f); opacity: 0.55; }
+.progress-legend {
+  display: flex;
+  gap: 16px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.progress-legend .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.progress-legend .dot.ontime { background: var(--success-color, #52c41a); }
+.progress-legend .dot.late { background: var(--warning-color, #faad14); }
+.progress-legend .dot.pending { background: var(--danger-color, #ff4d4f); opacity: 0.55; }
 
 /* 图表 */
 .chart-card {
@@ -569,7 +721,7 @@ onMounted(() => {
 }
 
 @media (max-width: 900px) {
-  .summary-row,
+  .stats-grid,
   .month-grid {
     grid-template-columns: repeat(2, 1fr);
   }

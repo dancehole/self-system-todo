@@ -54,9 +54,12 @@
 
     <el-input
       v-model="form.title"
+      type="textarea"
       class="title-input"
       placeholder="准备做什么？"
       maxlength="255"
+      :autosize="{ minRows: 1, maxRows: 6 }"
+      resize="none"
     />
 
     <div class="meta-row">
@@ -335,17 +338,21 @@ const hasSchedule = computed({
 const editorMode = ref('preview')
 const mdInput = ref(null)
 const saving = ref(false)
-const advancedOpen = ref([])
+const advancedOpen = ref(JSON.parse(localStorage.getItem('te.adv') || '[]'))
 const tagInput = ref('')
 const subtaskInput = ref('')
 const localTags = ref([])
 const children = ref([])
 const postponeDate = ref(dayjs().format('YYYY-MM-DD'))
 const timePanelOpen = ref(false)
-const detailsExpanded = ref(false)
+const detailsExpanded = ref(localStorage.getItem('te.det') === '1')
 
 // 原始快照 —— 用于检测关闭时是否有未保存修改
 const originalSnapshot = ref('')
+
+// 持久化折叠面板状态
+watch(advancedOpen, (v) => localStorage.setItem('te.adv', JSON.stringify(v)), { deep: true })
+watch(detailsExpanded, (v) => localStorage.setItem('te.det', v ? '1' : '0'))
 
 function buildSnapshot() {
   return JSON.stringify({
@@ -812,15 +819,19 @@ watch(() => props.task, async (val, oldVal) => {
   color: var(--text-secondary);
 }
 
-.title-input :deep(.el-input__wrapper) {
-  box-shadow: none;
+.title-input :deep(.el-textarea__inner) {
+  min-height: 36px !important;
   padding: 0;
+  border: none;
+  box-shadow: none;
   font-size: 20px;
   font-weight: 600;
+  line-height: 36px;
+  resize: none;
 }
 
-.title-input :deep(.el-input__inner) {
-  height: 36px;
+.title-input :deep(.el-textarea__inner:focus) {
+  box-shadow: none;
 }
 
 .meta-row {

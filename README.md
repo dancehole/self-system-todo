@@ -6,6 +6,8 @@
 
 后端 FastAPI + SQLAlchemy + MySQL，前端 Vue 3 + Element Plus + Vite，全部手写，无低代码。
 
+![项目预览图，加载失败请开启代理](https://cdn.jsdelivr.net/gh/dancehole/image@main/danceholeLabs/project-todo.png)
+
 ---
 
 ## 功能清单

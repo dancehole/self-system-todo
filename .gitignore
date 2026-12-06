@@ -31,3 +31,4 @@ Thumbs.db
 *.bak
 *.sql.bak
 self_system_*.sql
+backend/backups/

@@ -245,7 +245,7 @@
               <div class="row-main">
                 <div class="row-title">{{ task.title }}</div>
                 <div class="row-meta">
-                  <span class="overdue-date">{{ formatDay(task.planned_time) }}</span>
+                  <span class="overdue-date">{{ formatDay(task.planned_time) }}<span class="overdue-rel">{{ relDays(task.planned_time) }}</span></span>
                   <span v-if="task.template_id" class="row-chip checklist">检查单</span>
                   <span v-for="tag in task.tags" :key="tag.id" class="row-tag">
                     #{{ tag.tag_name }}
@@ -295,7 +295,7 @@
 
           <div v-if="partialTasks.length" class="task-group">
             <div class="group-title warning">
-              部分完成 <span>{{ partialTasks.length }}</span>
+              挂起任务 <span>{{ partialTasks.length }}</span>
             </div>
             <div
               v-for="task in partialRows"
@@ -462,9 +462,138 @@
               </span>
             </div>
           </div>
-          <div v-if="!upcomingGroups.length" class="empty-state">
+          <div v-if="!upcomingGroups.length && !upcomingSuspended.length" class="empty-state">
             <div class="empty-icon">🌿</div>
             <p>未来 7 天没有安排任务</p>
+          </div>
+
+          <!-- 挂起任务 -->
+          <div v-if="upcomingSuspended.length" class="task-group">
+            <div class="group-title warning">
+              挂起任务 <span>{{ upcomingSuspended.length }}</span>
+            </div>
+            <div
+              v-for="task in upcomingSuspendedRows"
+              :key="task.id"
+              class="task-row"
+              :class="{ subtask: task.__depth === 1 }"
+              @click="openTask(task)"
+            >
+              <button
+                v-if="task.__depth === 0 && childCount(task.id)"
+                type="button"
+                class="tree-toggle"
+                @click.stop="toggleCollapse(task.id)"
+              >
+                <el-icon><ArrowDown v-if="!isCollapsed(task.id)" /><ArrowRight v-else /></el-icon>
+              </button>
+              <span v-else-if="task.__depth === 0" class="tree-toggle placeholder"></span>
+              <el-checkbox
+                :model-value="false"
+                class="row-check"
+                @click.stop
+                @change="(v) => toggleComplete(task, v)"
+              />
+              <span class="priority-dot" :class="task.priority.toLowerCase()"></span>
+              <div class="row-main">
+                <div class="row-title">{{ task.title }}</div>
+                <div class="row-meta">
+                  <span v-if="task.planned_time" class="row-time">{{ formatDay(task.planned_time) }}</span>
+                  <span v-for="tag in task.tags" :key="tag.id" class="row-tag">#{{ tag.tag_name }}</span>
+                </div>
+              </div>
+              <el-button link size="small" class="row-action" @click.stop="archiveTask(task)">
+                <el-icon><Collection /></el-icon>
+              </el-button>
+            </div>
+          </div>
+        </template>
+
+        <!-- 挂起页面：分两组 -->
+        <template v-else-if="mode === 'suspended'">
+          <div v-if="!listTasks.length" class="empty-state">
+            <div class="empty-icon">⏸</div>
+            <p>没有挂起中的任务</p>
+          </div>
+
+          <div v-if="partialSuspended.length" class="task-group">
+            <div class="group-title warning">
+              完成部分（挂起） <span>{{ partialSuspended.length }}</span>
+            </div>
+            <div
+              v-for="task in partialSuspendedRows"
+              :key="task.id"
+              class="task-row"
+              :class="{ subtask: task.__depth === 1 }"
+              @click="openTask(task)"
+            >
+              <button
+                v-if="task.__depth === 0 && childCount(task.id)"
+                type="button"
+                class="tree-toggle"
+                @click.stop="toggleCollapse(task.id)"
+              >
+                <el-icon><ArrowDown v-if="!isCollapsed(task.id)" /><ArrowRight v-else /></el-icon>
+              </button>
+              <span v-else-if="task.__depth === 0" class="tree-toggle placeholder"></span>
+              <el-checkbox
+                :model-value="false"
+                class="row-check"
+                @click.stop
+                @change="(v) => toggleComplete(task, v)"
+              />
+              <span class="priority-dot" :class="task.priority.toLowerCase()"></span>
+              <div class="row-main">
+                <div class="row-title">{{ task.title }}</div>
+                <div class="row-meta">
+                  <span v-if="task.planned_time" class="row-time">{{ formatDay(task.planned_time) }}</span>
+                  <span v-for="tag in task.tags" :key="tag.id" class="row-tag">#{{ tag.tag_name }}</span>
+                </div>
+              </div>
+              <el-button link size="small" class="row-action" @click.stop="archiveTask(task)">
+                <el-icon><Collection /></el-icon>
+              </el-button>
+            </div>
+          </div>
+
+          <div v-if="fullSuspended.length" class="task-group">
+            <div class="group-title danger">
+              已挂起（停滞） <span>{{ fullSuspended.length }}</span>
+            </div>
+            <div
+              v-for="task in fullSuspendedRows"
+              :key="task.id"
+              class="task-row"
+              :class="{ subtask: task.__depth === 1 }"
+              @click="openTask(task)"
+            >
+              <button
+                v-if="task.__depth === 0 && childCount(task.id)"
+                type="button"
+                class="tree-toggle"
+                @click.stop="toggleCollapse(task.id)"
+              >
+                <el-icon><ArrowDown v-if="!isCollapsed(task.id)" /><ArrowRight v-else /></el-icon>
+              </button>
+              <span v-else-if="task.__depth === 0" class="tree-toggle placeholder"></span>
+              <el-checkbox
+                :model-value="false"
+                class="row-check"
+                @click.stop
+                @change="(v) => toggleComplete(task, v)"
+              />
+              <span class="priority-dot" :class="task.priority.toLowerCase()"></span>
+              <div class="row-main">
+                <div class="row-title">{{ task.title }}</div>
+                <div class="row-meta">
+                  <span v-if="task.planned_time" class="row-time">{{ formatDay(task.planned_time) }}</span>
+                  <span v-for="tag in task.tags" :key="tag.id" class="row-tag">#{{ tag.tag_name }}</span>
+                </div>
+              </div>
+              <el-button link size="small" class="row-action" @click.stop="archiveTask(task)">
+                <el-icon><Collection /></el-icon>
+              </el-button>
+            </div>
           </div>
         </template>
 
@@ -684,9 +813,11 @@ function addQuickTag() {
 }
 
 const wbTasks = ref([])
+const wbSuspended = ref([])
 const overdueTasks = ref([])
-const stats = ref({ total: 0, completed: 0, overdue: 0, progress: 0 })
+const stats = ref({ total: 0, completed: 0, overdue: 0, suspended: 0, progress: 0 })
 const upcomingTasks = ref([])
+const rawUpcoming = ref([])
 const listTasks = ref([])
 
 // 子任务树
@@ -827,7 +958,7 @@ const headSub = computed(() => {
 })
 
 const partialTasks = computed(() =>
-  sortTasks(wbTasks.value.filter(t => t.status === '完成部分（挂起）'))
+  sortTasks(wbSuspended.value.filter(t => t.status === '完成部分（挂起）'))
 )
 const pendingTasks = computed(() =>
   sortTasks(wbTasks.value.filter(t => t.status !== '已完成' && t.status !== '完成部分（挂起）'))
@@ -835,6 +966,22 @@ const pendingTasks = computed(() =>
 const completedTasks = computed(() =>
   sortTasks(wbTasks.value.filter(t => t.status === '已完成'))
 )
+
+// 挂起页面：分两组
+const partialSuspended = computed(() =>
+  sortTasks(listTasks.value.filter(t => t.status === '完成部分（挂起）'))
+)
+const fullSuspended = computed(() =>
+  sortTasks(listTasks.value.filter(t => t.status === '已挂起（停滞）'))
+)
+const partialSuspendedRows = computed(() => buildRows(partialSuspended.value))
+const fullSuspendedRows = computed(() => buildRows(fullSuspended.value))
+
+// 未来7天：挂起任务（完成部分挂起）
+const upcomingSuspended = computed(() =>
+  sortTasks(rawUpcoming.value.filter(t => t.status === '完成部分（挂起）'))
+)
+const upcomingSuspendedRows = computed(() => buildRows(upcomingSuspended.value))
 
 // 排序：关键事项置顶 → 有时间按时间升序 → 无时间排最下 → 同组按优先级
 function sortTasks(list) {
@@ -900,6 +1047,25 @@ function formatDay(value) {
   return value ? dayjs(value).format('MM-DD') : ''
 }
 
+// 相对逾期时长：1天前/几天前/一周前/几周前/一月前/几个月前/半年前/一年前
+function relDays(date) {
+  if (!date) return ''
+  const days = dayjs().startOf('day').diff(dayjs(date).startOf('day'), 'day')
+  if (days <= 0) return ''
+  if (days === 1) return '(一天前)'
+  if (days < 7) return `(${days}天前)`
+  const weeks = Math.round(days / 7)
+  if (weeks === 1) return '(一周前)'
+  if (weeks < 5) return `(${weeks}周前)`
+  const months = Math.round(days / 30)
+  if (months === 1) return '(一月前)'
+  if (months < 6) return `(${months}个月前)`
+  if (months < 12) return '(半年前)'
+  const years = Math.round(days / 365)
+  if (years === 1) return '(一年前)'
+  return `(${years}年前)`
+}
+
 async function loadLists() {
   try {
     lists.value = await listApi.list()
@@ -923,6 +1089,7 @@ async function load() {
       const params = list_ids ? { list_id: list_ids } : {}
       const data = await taskApi.getWorkbench(selectedDate.value, params)
       wbTasks.value = data.tasks.filter(matchesTaskFilter)
+      wbSuspended.value = data.suspended.filter(matchesTaskFilter)
       overdueTasks.value = sortTasks(data.overdue.filter(matchesTaskFilter))
       stats.value = data.stats
     } else if (mode.value === 'upcoming') {
@@ -931,15 +1098,21 @@ async function load() {
       const params = { only_parent: true }
       if (list_ids && !filterState.inboxOnly) params.list_id = list_ids
       const tasks = await taskApi.getRange(start, end, params)
-      upcomingTasks.value = tasks.filter(t => t.status !== '已完成' && matchesTaskFilter(t))
+      rawUpcoming.value = tasks.filter(matchesTaskFilter)
+      upcomingTasks.value = rawUpcoming.value.filter(
+        t => t.status !== '已完成' && t.status !== '完成部分（挂起）'
+      )
     } else if (mode.value === 'suspended') {
-      const params = {
-        status: '已挂起（停滞）', is_archived: false, only_parent: true,
+      // 查所有挂起任务（完成部分挂起 + 已挂起停滞）
+      const res = await taskApi.getTasks({
+        is_archived: false, only_parent: true,
         page_size: 500, sort_by: 'planned_time', order: 'asc'
-      }
-      if (list_ids && !filterState.inboxOnly) params.list_id = list_ids
-      const res = await taskApi.getTasks(params)
-      listTasks.value = res.tasks.filter(matchesTaskFilter)
+      })
+      const all = res.tasks.filter(t =>
+        (t.status === '完成部分（挂起）' || t.status === '已挂起（停滞）') &&
+        matchesTaskFilter(t)
+      )
+      listTasks.value = all
     } else if (mode.value === 'inbox') {
       const res = await taskApi.getTasks({
         unscheduled: true, is_archived: false, only_parent: true,
@@ -977,8 +1150,8 @@ watch(() => [filterState.selectedListIds, filterState.inboxOnly], () => load(), 
 // 批量加载当前展示任务的子任务，用于树形展示
 async function loadChildren() {
   const parents = [
-    ...wbTasks.value, ...overdueTasks.value,
-    ...upcomingTasks.value, ...listTasks.value
+    ...wbTasks.value, ...wbSuspended.value, ...overdueTasks.value,
+    ...upcomingTasks.value, ...rawUpcoming.value, ...listTasks.value
   ].filter(t => !t.parent_id)
   const ids = [...new Set(parents.map(t => t.id))]
   if (!ids.length) {
@@ -1635,6 +1808,12 @@ onMounted(() => {
 
 .overdue-date {
   color: var(--danger-color);
+}
+.overdue-rel {
+  font-size: 11px;
+  color: var(--danger-color);
+  opacity: 0.7;
+  margin-left: 2px;
 }
 
 .row-chip {

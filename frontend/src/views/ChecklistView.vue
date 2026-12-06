@@ -64,15 +64,57 @@
           </div>
         </div>
 
-        <el-input
-          v-model="content"
-          type="textarea"
-          :rows="2"
-          resize="none"
-          class="desc-input"
-          placeholder="模板说明（可留空），例如：出差/旅行前逐项确认…"
-          @input="dirty = true"
-        />
+        <div class="desc-editor">
+          <div class="desc-head">
+            <div class="desc-head-left">
+              <span class="items-title">模板说明</span>
+              <el-button
+                v-if="content"
+                link
+                size="small"
+                class="desc-expand"
+                @click="toggleDescExpanded"
+              >
+                {{ descExpanded ? '收起' : '展开' }}
+              </el-button>
+            </div>
+            <el-radio-group v-model="descMode" size="small">
+              <el-radio-button label="edit">编辑</el-radio-button>
+              <el-radio-button label="preview">预览</el-radio-button>
+              <el-radio-button label="split">分屏</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <div v-if="descMode !== 'preview'" class="desc-toolbar">
+            <button type="button" title="加粗" @click="insertDescMarkdown('**', '**')">B</button>
+            <button type="button" title="标题" @click="insertDescLine('## ')">H</button>
+            <button type="button" title="列表" @click="insertDescLine('- ')">•</button>
+            <button type="button" title="待办" @click="insertDescLine('- [ ] ')">☑</button>
+            <button type="button" title="引用" @click="insertDescLine('> ')">❝</button>
+            <button type="button" title="代码" @click="insertDescMarkdown('`', '`')">&lt;/&gt;</button>
+            <button type="button" title="链接" @click="insertDescMarkdown('[', '](url)')">链</button>
+          </div>
+
+          <div class="desc-md-body" :class="`mode-${descMode}`">
+            <textarea
+              v-if="descMode !== 'preview'"
+              ref="descInput"
+              v-model="content"
+              class="desc-md-input"
+              placeholder="模板说明（可留空），支持 Markdown…"
+              @input="dirty = true"
+              @blur="onDescBlur"
+            ></textarea>
+            <div
+              v-if="descMode !== 'edit'"
+              class="desc-preview markdown-content preview-dblclick"
+              :class="descExpanded ? 'is-expanded' : 'is-collapsed'"
+              v-html="renderedContent"
+              @dblclick="onDescDblClick"
+              title="双击进入编辑"
+            ></div>
+          </div>
+        </div>
 
         <div class="items-head">
           <span class="items-title">检查项</span>
@@ -82,31 +124,60 @@
         <div class="items-list">
           <div v-for="(item, index) in items" :key="item.id" class="item-row">
             <span class="item-index">{{ index + 1 }}</span>
-            <el-input
-              v-model="item.title"
+            <div class="item-content">
+              <textarea
+                v-if="editingItemId === item.id"
+                ref="itemInput"
+                v-model="itemDraft"
+                class="item-edit-input"
+                rows="2"
+                placeholder="第一行为检查项标题，其余内容支持 Markdown"
+                @keydown.enter="onItemEnter($event, item)"
+                @keydown.esc="cancelItemEdit"
+                @blur="saveItem(item)"
+              ></textarea>
+              <template v-else>
+                <div
+                  class="item-preview markdown-content preview-dblclick"
+                  :class="{ 'is-collapsed': !expandedItems[item.id] }"
+                  v-html="renderItem(item)"
+                  @dblclick="startItemEdit(item)"
+                  title="双击进入编辑"
+                ></div>
+                <el-button
+                  v-if="item.content"
+                  link
+                  size="small"
+                  class="item-expand"
+                  @click="toggleItemExpanded(item.id)"
+                >
+                  {{ expandedItems[item.id] ? '收起' : '展开' }}
+                </el-button>
+              </template>
+            </div>
+            <el-button
+              link
               size="small"
-              class="item-input"
-              maxlength="255"
-              @change="saveItem(item)"
-            />
-            <el-button link size="small" class="item-remove" @click="removeItem(item)">
+              class="item-remove"
+              @mousedown.prevent
+              @click="removeItem(item)"
+            >
               <el-icon><Delete /></el-icon>
             </el-button>
           </div>
           <div v-if="!items.length" class="items-empty">还没有检查项，从下面添加第一条</div>
         </div>
 
-        <el-input
-          v-model="newItem"
-          size="small"
-          class="add-item"
-          placeholder="添加检查项，回车保存"
-          @keyup.enter="addItem"
-        >
-          <template #append>
-            <el-button @click="addItem">添加</el-button>
-          </template>
-        </el-input>
+        <div class="add-item-row">
+          <textarea
+            v-model="newItem"
+            class="add-item"
+            rows="2"
+            placeholder="添加检查项：第一行为标题，支持 Markdown；Shift+Enter 换行，Enter 保存"
+            @keydown.enter="onNewItemEnter"
+          ></textarea>
+          <el-button class="add-item-button" :loading="addingItem" @click="addItem">添加</el-button>
+        </div>
 
         <p class="tip">
           模板只是母版；调用后生成独立的 todo 任务，实例里的检查项可以自由增删，不影响模板。
@@ -129,10 +200,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Delete, Finished } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
+import { marked } from 'marked'
 import { checklistApi, listApi } from '../utils/api'
 import ChecklistInvoke from '../components/ChecklistInvoke.vue'
 
@@ -147,11 +219,125 @@ const title = ref('')
 const content = ref('')
 const items = ref([])
 const newItem = ref('')
+const editingItemId = ref(null)
+const itemDraft = ref('')
+const itemInput = ref(null)
+const itemSaving = ref(false)
+const addingItem = ref(false)
+const expandedItems = ref({})
+const descMode = ref('preview')
+const descExpanded = ref(localStorage.getItem('checklist.descExpanded') === '1')
+const descInput = ref(null)
+const renderedContent = computed(() =>
+  content.value
+    ? marked.parse(content.value, { gfm: true, breaks: true })
+    : '<p class="empty-hint">暂无模板说明，双击进入编辑</p>'
+)
+
+function toggleDescExpanded() {
+  descExpanded.value = !descExpanded.value
+  localStorage.setItem('checklist.descExpanded', descExpanded.value ? '1' : '0')
+}
+
+function onDescDblClick() {
+  descMode.value = 'edit'
+  nextTick(() => descInput.value?.focus())
+}
+
+let descBlurTimer = null
+function onDescBlur() {
+  clearTimeout(descBlurTimer)
+  if (descMode.value !== 'edit') return
+  descBlurTimer = setTimeout(() => {
+    if (descMode.value === 'edit' && document.activeElement !== descInput.value) {
+      descMode.value = 'preview'
+    }
+  }, 120)
+}
+
+function insertDescMarkdown(before, after = '') {
+  const el = descInput.value
+  if (!el) return
+  const start = el.selectionStart
+  const end = el.selectionEnd
+  const selected = content.value.slice(start, end)
+  content.value = content.value.slice(0, start) + before + selected + after + content.value.slice(end)
+  dirty.value = true
+  nextTick(() => {
+    el.focus()
+    el.selectionStart = start + before.length
+    el.selectionEnd = start + before.length + selected.length
+  })
+}
+
+function insertDescLine(prefix) {
+  const el = descInput.value
+  if (!el) return
+  const start = el.selectionStart
+  const lineStart = content.value.lastIndexOf('\n', start - 1) + 1
+  content.value = content.value.slice(0, lineStart) + prefix + content.value.slice(lineStart)
+  dirty.value = true
+  nextTick(() => {
+    el.focus()
+    el.selectionStart = el.selectionEnd = start + prefix.length
+  })
+}
 
 const invokeVisible = ref(false)
 const invokeDate = ref(dayjs().format('YYYY-MM-DD'))
 
 const active = computed(() => checklists.value.find(c => c.id === activeId.value) || null)
+
+function splitItemText(text) {
+  const normalized = (text || '').replace(/\r\n?/g, '\n')
+  const lineBreak = normalized.indexOf('\n')
+  return {
+    title: (lineBreak === -1 ? normalized : normalized.slice(0, lineBreak)).trim(),
+    content: lineBreak === -1 ? '' : normalized.slice(lineBreak + 1)
+  }
+}
+
+function joinItemText(item) {
+  return item.content ? `${item.title || ''}\n${item.content}` : (item.title || '')
+}
+
+function renderItem(item) {
+  return marked.parse(joinItemText(item), { gfm: true, breaks: true })
+}
+
+function toggleItemExpanded(itemId) {
+  expandedItems.value = {
+    ...expandedItems.value,
+    [itemId]: !expandedItems.value[itemId]
+  }
+}
+
+function startItemEdit(item) {
+  if (itemSaving.value || (editingItemId.value && editingItemId.value !== item.id)) return
+  editingItemId.value = item.id
+  itemDraft.value = joinItemText(item)
+  nextTick(() => itemInput.value?.focus())
+}
+
+function cancelItemEdit() {
+  editingItemId.value = null
+  itemDraft.value = ''
+}
+
+function shouldSaveOnEnter(event) {
+  if (event.isComposing || event.keyCode === 229) return false
+  if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false
+  event.preventDefault()
+  return true
+}
+
+function onItemEnter(event, item) {
+  if (shouldSaveOnEnter(event)) saveItem(item)
+}
+
+function onNewItemEnter(event) {
+  if (shouldSaveOnEnter(event)) addItem()
+}
 
 async function load() {
   loading.value = true
@@ -185,18 +371,26 @@ async function loadLists() {
 }
 
 function resetEditor() {
+  clearTimeout(descBlurTimer)
   title.value = ''
   content.value = ''
   items.value = []
+  newItem.value = ''
   dirty.value = false
+  descMode.value = 'preview'
+  cancelItemEdit()
 }
 
 function selectTemplate(tpl) {
+  clearTimeout(descBlurTimer)
+  cancelItemEdit()
   activeId.value = tpl.id
   title.value = tpl.title
   content.value = tpl.content || ''
   items.value = [...tpl.items]
+  newItem.value = ''
   dirty.value = false
+  descMode.value = 'preview'
 }
 
 async function createTemplate() {
@@ -231,6 +425,7 @@ async function saveTemplate() {
     })
     ElMessage.success('已保存')
     dirty.value = false
+    descMode.value = 'preview'
     await load()
   } catch (e) {
     ElMessage.error('保存失败')
@@ -257,39 +452,79 @@ async function removeTemplate() {
   }
 }
 
+function validateItemData(data) {
+  if (!data.title) {
+    ElMessage.warning('第一行检查项标题不能为空')
+    return false
+  }
+  if (data.title.length > 255) {
+    ElMessage.warning('第一行检查项标题不能超过 255 个字符')
+    return false
+  }
+  return true
+}
+
 async function addItem() {
-  const text = newItem.value.trim()
-  if (!text || !active.value) return
+  if (addingItem.value || !active.value || !newItem.value.trim()) return
+  const data = splitItemText(newItem.value)
+  if (!validateItemData(data)) return
+  const templateId = active.value.id
+  addingItem.value = true
   try {
-    const created = await checklistApi.addItem(active.value.id, { title: text })
-    items.value.push(created)
-    newItem.value = ''
-    const tpl = checklists.value.find(c => c.id === active.value.id)
-    if (tpl) tpl.item_count = items.value.length
+    const created = await checklistApi.addItem(templateId, data)
+    const tpl = checklists.value.find(c => c.id === templateId)
+    if (tpl) {
+      tpl.items = [...(tpl.items || []), created]
+      tpl.item_count = tpl.items.length
+    }
+    if (activeId.value === templateId) {
+      items.value.push(created)
+      newItem.value = ''
+    }
   } catch (e) {
     ElMessage.error('添加检查项失败')
+  } finally {
+    addingItem.value = false
   }
 }
 
 async function saveItem(item) {
-  const text = (item.title || '').trim()
-  if (!text) {
-    ElMessage.warning('检查项不能为空')
+  if (itemSaving.value || editingItemId.value !== item.id) return
+  const data = splitItemText(itemDraft.value)
+  if (data.title === item.title && data.content === (item.content || '')) {
+    cancelItemEdit()
     return
   }
+  if (!validateItemData(data)) return
+  itemSaving.value = true
   try {
-    await checklistApi.updateItem(item.id, { title: text })
+    const updated = await checklistApi.updateItem(item.id, data)
+    Object.assign(item, {
+      title: updated.title,
+      content: updated.content || ''
+    })
+    cancelItemEdit()
   } catch (e) {
     ElMessage.error('保存检查项失败')
+  } finally {
+    itemSaving.value = false
   }
 }
 
 async function removeItem(item) {
+  if (itemSaving.value && editingItemId.value === item.id) return
+  if (editingItemId.value === item.id) cancelItemEdit()
   try {
     await checklistApi.removeItem(item.id)
     items.value = items.value.filter(i => i.id !== item.id)
     const tpl = checklists.value.find(c => c.id === activeId.value)
-    if (tpl) tpl.item_count = items.value.length
+    if (tpl) {
+      tpl.items = (tpl.items || []).filter(i => i.id !== item.id)
+      tpl.item_count = tpl.items.length
+    }
+    const nextExpanded = { ...expandedItems.value }
+    delete nextExpanded[item.id]
+    expandedItems.value = nextExpanded
   } catch (e) {
     ElMessage.error('删除检查项失败')
   }
@@ -452,12 +687,118 @@ onMounted(() => {
   flex: none;
 }
 
-.desc-input {
-  margin-top: 10px;
+.desc-editor {
+  margin-top: 12px;
 }
 
-.desc-input :deep(.el-textarea__inner) {
-  border-radius: 8px;
+.desc-head,
+.desc-head-left {
+  display: flex;
+  align-items: center;
+}
+
+.desc-head {
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.desc-head-left {
+  gap: 8px;
+}
+
+.desc-expand {
+  padding: 0;
+  height: auto;
+  font-size: 12px;
+}
+
+.desc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-color);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+}
+
+.desc-toolbar button {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.desc-toolbar button:hover {
+  background: var(--bg-hover);
+  color: var(--text-color);
+}
+
+.desc-md-body {
+  display: flex;
+  gap: 10px;
+}
+
+.desc-md-input,
+.desc-preview {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text-color);
+}
+
+.desc-md-input {
+  width: 100%;
+  min-height: 88px;
+  padding: 10px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  outline: none;
+}
+
+.desc-md-input:focus {
+  border-color: var(--primary-color);
+}
+
+.desc-preview {
+  min-height: 58px;
+  padding: 4px 10px;
+  overflow: hidden;
+  cursor: text;
+}
+
+.desc-preview.is-collapsed {
+  max-height: 58px;
+}
+
+.desc-preview.is-expanded {
+  max-height: none;
+  overflow: visible;
+}
+
+.desc-preview :deep(:first-child) {
+  margin-top: 0;
+}
+
+.desc-preview :deep(:last-child) {
+  margin-bottom: 0;
+}
+
+.empty-hint {
+  color: var(--text-faint);
+  font-size: 13px;
 }
 
 .items-head {
@@ -486,9 +827,9 @@ onMounted(() => {
 
 .item-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
-  padding: 5px 0;
+  padding: 7px 0;
   border-bottom: 1px solid var(--border-light);
 }
 
@@ -498,26 +839,85 @@ onMounted(() => {
 
 .item-index {
   width: 20px;
+  padding-top: 3px;
   text-align: right;
   font-size: 12px;
+  line-height: 20px;
   color: var(--text-faint);
   flex: none;
 }
 
-.item-input :deep(.el-input__wrapper) {
-  box-shadow: none;
+.item-content {
+  flex: 1;
+  min-width: 0;
 }
 
-.item-input :deep(.el-input__inner) {
+.item-preview {
+  padding: 2px 6px;
+  cursor: text;
+  overflow-wrap: anywhere;
+}
+
+.item-preview.is-collapsed {
+  max-height: 52px;
+  overflow: hidden;
+}
+
+.item-preview :deep(p) {
+  margin: 0 0 4px;
+}
+
+.item-preview :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.item-preview :deep(:first-child) {
+  margin-top: 0;
+}
+
+.item-preview :deep(:last-child) {
+  margin-bottom: 0;
+}
+
+.item-expand {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.item-edit-input,
+.add-item {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  outline: none;
+  background: var(--card-bg);
+  color: var(--text-color);
+  font-family: inherit;
   font-size: 14px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.item-edit-input {
+  min-height: 64px;
+}
+
+.item-edit-input:focus,
+.add-item:focus {
+  border-color: var(--primary-color);
 }
 
 .item-remove {
   flex: none;
+  margin-top: 3px;
   opacity: 0;
 }
 
-.item-row:hover .item-remove {
+.item-row:hover .item-remove,
+.item-remove:focus {
   opacity: 1;
 }
 
@@ -528,8 +928,20 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-.add-item {
+.add-item-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   margin-top: 12px;
+}
+
+.add-item {
+  flex: 1;
+  min-height: 60px;
+}
+
+.add-item-button {
+  flex: none;
 }
 
 .tip {
@@ -569,8 +981,13 @@ onMounted(() => {
     padding: 14px 12px;
   }
 
-  .main-head {
+  .main-head,
+  .desc-head {
     flex-wrap: wrap;
+  }
+
+  .desc-md-body {
+    flex-direction: column;
   }
 }
 </style>

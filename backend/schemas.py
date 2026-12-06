@@ -110,11 +110,10 @@ class NoteResponse(BaseModel):
     class Config:
         from_attributes = True
 
-# 年度十二宫格（每月目标与完成情况）
+# 年度十二宫格（每月计划与总结）
 class MonthOverviewItem(BaseModel):
     period: str
-    goal: Optional[str] = None
-    review: Optional[str] = None
+    content: Optional[str] = None
 
 class YearOverviewResponse(BaseModel):
     year: int

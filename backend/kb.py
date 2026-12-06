@@ -161,8 +161,6 @@ def _build_nodes(directory: Path, root: Path) -> List[dict]:
             if name in IGNORED_DIRS:
                 continue
             children = _build_nodes(item, root)
-            if not children:
-                continue
             nodes.append({
                 "name": name,
                 "path": _rel_of(root, item),

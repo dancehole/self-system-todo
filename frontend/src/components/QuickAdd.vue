@@ -5,9 +5,11 @@
     width="420px"
     append-to-body
     destroy-on-close
-    :close-on-click-modal="false"
+    close-on-click-modal
+    :before-close="onBeforeClose"
     @update:model-value="close"
     @opened="focusInput"
+    @closed="resetForm"
   >
     <el-input
       ref="inputRef"
@@ -54,7 +56,7 @@
 
 <script setup>
 import { ref, computed, nextTick } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import dayjs from 'dayjs'
 import { taskApi } from '../utils/api'
 
@@ -80,6 +82,22 @@ const priorityOptions = [
   { value: 'P3', text: 'P3 低' }
 ]
 
+// 脏数据：有输入内容或改过默认选项
+const dirty = computed(() => {
+  return !!title.value.trim()
+    || priority.value !== 'P2'
+    || !!time.value
+    || isMilestone.value
+})
+
+function resetForm() {
+  title.value = ''
+  priority.value = 'P2'
+  time.value = ''
+  isMilestone.value = false
+  saving.value = false
+}
+
 const dateLabel = computed(() => {
   const d = dayjs(props.date)
   if (!d.isValid()) return props.date
@@ -93,6 +111,20 @@ function focusInput() {
 
 function close(val) {
   emit('update:visible', val)
+}
+
+async function onBeforeClose(done) {
+  if (!dirty.value) { done(); return }
+  try {
+    await ElMessageBox.confirm('当前有未保存的内容，确定放弃吗？', '关闭确认', {
+      confirmButtonText: '放弃',
+      cancelButtonText: '继续编辑',
+      type: 'warning'
+    })
+    done()
+  } catch {
+    // 用户点"继续编辑"或 Esc — 留在弹窗里
+  }
 }
 
 async function save() {

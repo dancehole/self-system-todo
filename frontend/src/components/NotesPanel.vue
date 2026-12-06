@@ -1,45 +1,36 @@
 <template>
   <section class="notes-panel">
-    <el-collapse :model-value="open ? ['notes'] : []" @change="(v) => (open = v.includes('notes'))">
-      <el-collapse-item :title="`${title}`" name="notes">
-        <el-tabs v-model="activeTab" class="note-tabs">
-          <el-tab-pane v-for="k in kinds" :key="k.key" :label="k.label" :name="k.key">
-            <div class="note-toolbar">
-              <el-radio-group v-model="modes[k.key]" size="small">
-                <el-radio-button label="edit">编辑</el-radio-button>
-                <el-radio-button label="preview">预览</el-radio-button>
-              </el-radio-group>
-              <span v-if="updated[k.key]" class="note-time">
-                更新于 {{ formatTime(updated[k.key]) }}
-              </span>
-            </div>
+    <div class="np-title">{{ title }}</div>
+    <div class="note-toolbar">
+      <el-radio-group v-model="mode" size="small">
+        <el-radio-button label="edit">编辑</el-radio-button>
+        <el-radio-button label="preview">预览</el-radio-button>
+      </el-radio-group>
+      <span v-if="updatedAt" class="note-time">更新于 {{ formatTime(updatedAt) }}</span>
+    </div>
 
-            <textarea
-              v-if="modes[k.key] === 'edit'"
-              v-model="drafts[k.key]"
-              class="note-input"
-              :placeholder="k.placeholder || '写点什么…支持 Markdown'"
-            ></textarea>
-            <div
-              v-else
-              class="note-preview markdown-content"
-              v-html="rendered(drafts[k.key])"
-            ></div>
+    <textarea
+      v-if="mode === 'edit'"
+      v-model="draft"
+      class="note-input"
+      :placeholder="placeholder"
+    ></textarea>
+    <div
+      v-else
+      class="note-preview markdown-content"
+      v-html="rendered(draft)"
+      @click="onPreviewClick"
+    ></div>
 
-            <div class="note-footer">
-              <el-button size="small" type="primary" :loading="saving[k.key]" @click="save(k.key)">
-                保存{{ k.label }}
-              </el-button>
-            </div>
-          </el-tab-pane>
-        </el-tabs>
-      </el-collapse-item>
-    </el-collapse>
+    <div class="note-footer">
+      <span v-if="mode === 'preview'" class="muted-hint">预览中可点击复选框</span>
+      <el-button size="small" type="primary" :loading="saving" @click="save()">保存</el-button>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { ref, reactive, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import dayjs from 'dayjs'
@@ -49,55 +40,79 @@ const props = defineProps({
   title: { type: String, default: '计划与总结' },
   scope: { type: String, required: true },      // year / month / week
   period: { type: String, required: true },     // 2026 / 2026-11 / 2026-W45
-  kinds: { type: Array, required: true },       // [{key,label,placeholder}]
-  defaultOpen: { type: Boolean, default: false }
+  placeholder: { type: String, default: '记录本期的计划与总结…支持 Markdown（- [ ] 可勾选）' }
 })
 
-const open = ref(props.defaultOpen)
-const activeTab = ref(props.kinds[0]?.key || 'plan')
-const drafts = reactive({})
-const modes = reactive({})
-const updated = reactive({})
-const saving = reactive({})
+const KEEP_KEY = 'np.mode'
 
-props.kinds.forEach(k => {
-  drafts[k.key] = ''
-  modes[k.key] = 'edit'
-  updated[k.key] = null
-  saving[k.key] = false
-})
+const draft = ref('')
+const updatedAt = ref(null)
+const saving = ref(false)
+const mode = ref(localStorage.getItem(KEEP_KEY) || 'edit')
+watch(mode, (v) => localStorage.setItem(KEEP_KEY, v))
 
 function formatTime(v) {
   return v ? dayjs(v).format('YYYY-MM-DD HH:mm') : ''
 }
 
+// 渲染 Markdown，并把任务清单复选框变为可点击（去掉 disabled）
 function rendered(text) {
-  return text ? marked(text) : '<p class="empty-hint">暂无内容</p>'
+  if (!text) return '<p class="empty-hint">暂无内容</p>'
+  return marked(text)
+    .replace(/<input([^>]*)type="checkbox"([^>]*)>/g, '<input$1type="checkbox" class="md-task"$2>')
+    .replace(/\sdisabled(="")?/g, '')
+}
+
+// 预览区点击复选框 → 修改源文本 - [ ] ↔ - [x] 并自动保存
+function onPreviewClick(e) {
+  const cb = e.target.closest('input.md-task')
+  if (!cb) return
+  e.preventDefault()
+  const boxes = Array.from(e.currentTarget.querySelectorAll('input.md-task'))
+  const idx = boxes.indexOf(cb)
+  if (idx < 0) return
+  toggleTask(idx)
+}
+
+function toggleTask(idx) {
+  const text = draft.value || ''
+  let n = -1
+  const next = text.replace(
+    /(^|\n)([ \t]*[-*+][ \t]+\[)([ xX])(\])/g,
+    (m, pre, mid, mark, close) => {
+      n++
+      if (n === idx) return pre + mid + (mark === ' ' ? 'x' : ' ') + close
+      return m
+    }
+  )
+  if (next !== text) {
+    draft.value = next
+    save(true)
+  }
 }
 
 async function load() {
   try {
     const notes = await periodicNoteApi.list(props.scope, props.period)
-    props.kinds.forEach(k => {
-      const found = notes.find(n => n.kind === k.key)
-      drafts[k.key] = found?.content || ''
-      updated[k.key] = found?.updated_at || null
-    })
+    const found = notes.find(n => n.kind === 'note') || notes[0]
+    draft.value = found?.content || ''
+    updatedAt.value = found?.updated_at || null
   } catch (e) {
-    // 加载失败保持空白，可继续编辑
+    draft.value = ''
+    updatedAt.value = null
   }
 }
 
-async function save(kind) {
-  saving[kind] = true
+async function save(silent = false) {
+  saving.value = true
   try {
-    const saved = await periodicNoteApi.save(props.scope, props.period, kind, drafts[kind] || '')
-    updated[kind] = saved.updated_at
-    ElMessage.success('已保存')
+    const saved = await periodicNoteApi.save(props.scope, props.period, 'note', draft.value || '')
+    updatedAt.value = saved.updated_at
+    if (!silent) ElMessage.success('已保存')
   } catch (e) {
-    ElMessage.error('保存失败')
+    if (!silent) ElMessage.error('保存失败')
   } finally {
-    saving[kind] = false
+    saving.value = false
   }
 }
 
@@ -109,28 +124,10 @@ watch(() => [props.scope, props.period], load, { immediate: true })
   margin-top: 14px;
 }
 
-.notes-panel :deep(.el-collapse) {
-  border: none;
-}
-
-.notes-panel :deep(.el-collapse-item__header) {
+.np-title {
   font-size: 14px;
   font-weight: 600;
-  background: var(--card-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 10px 10px 0 0;
-  padding: 0 14px;
-}
-
-.notes-panel :deep(.el-collapse-item__wrap) {
-  background: var(--card-bg);
-  border: 1px solid var(--border-color);
-  border-top: none;
-  border-radius: 0 0 10px 10px;
-}
-
-.notes-panel :deep(.el-collapse-item__content) {
-  padding: 10px 14px 14px;
+  margin-bottom: 8px;
 }
 
 .note-toolbar {
@@ -147,10 +144,10 @@ watch(() => [props.scope, props.period], load, { immediate: true })
 
 .note-input {
   width: 100%;
-  min-height: 120px;
+  min-height: 180px;
   padding: 10px;
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 8px;
   resize: vertical;
   font-family: inherit;
   font-size: 13px;
@@ -165,12 +162,23 @@ watch(() => [props.scope, props.period], load, { immediate: true })
 }
 
 .note-preview {
-  min-height: 120px;
+  min-height: 180px;
   padding: 10px;
   border: 1px dashed var(--border-color);
-  border-radius: 6px;
-  max-height: 320px;
+  border-radius: 8px;
+  max-height: 520px;
   overflow-y: auto;
+}
+
+.note-preview :deep(input.md-task) {
+  cursor: pointer;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.note-preview :deep(li.task-list-item) {
+  list-style: none;
+  margin-left: -18px;
 }
 
 .empty-hint {
@@ -182,6 +190,13 @@ watch(() => [props.scope, props.period], load, { immediate: true })
 .note-footer {
   margin-top: 8px;
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 12px;
+}
+
+.muted-hint {
+  font-size: 12px;
+  color: var(--text-faint);
 }
 </style>

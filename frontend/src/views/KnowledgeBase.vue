@@ -17,9 +17,6 @@
           @keyup.enter="doSearch"
           @clear="clearSearch"
         />
-        <el-button size="small" @click="reloadTree" title="刷新文件树">
-          <el-icon><Refresh /></el-icon>
-        </el-button>
       </div>
     </header>
 
@@ -34,13 +31,28 @@
           <span class="list-count">{{ fileCount }} 个文件</span>
         </div>
 
-        <div class="tree-actions">
-          <el-button size="small" text @click="promptCreateFile('')">
-            <el-icon><DocumentAdd /></el-icon>新建文件
-          </el-button>
-          <el-button size="small" text @click="promptCreateFolder('')">
-            <el-icon><FolderAdd /></el-icon>新建文件夹
-          </el-button>
+        <div ref="treeActionsRef" class="tree-actions" :class="{ compact: treeActionsCompact }">
+          <el-tooltip content="新建文件" placement="top" :show-after="200">
+            <el-button size="small" text @click="promptCreateFile('')">
+              <el-icon><DocumentAdd /></el-icon><span class="label">新建文件</span>
+            </el-button>
+          </el-tooltip>
+          <el-tooltip content="新建文件夹" placement="top" :show-after="200">
+            <el-button size="small" text @click="promptCreateFolder('')">
+              <el-icon><FolderAdd /></el-icon><span class="label">新建文件夹</span>
+            </el-button>
+          </el-tooltip>
+          <span class="sep"></span>
+          <el-tooltip content="刷新文件树" placement="top" :show-after="200">
+            <el-button size="small" text @click="reloadTree">
+              <el-icon><Refresh /></el-icon><span class="label">刷新</span>
+            </el-button>
+          </el-tooltip>
+          <el-tooltip :content="collapsedSnapshot ? '还原折叠' : '全部折叠'" placement="top" :show-after="200">
+            <el-button size="small" text @click="collapsedSnapshot ? restoreAllTree() : collapseAllTree()">
+              <el-icon><Fold /></el-icon><span class="label">{{ collapsedSnapshot ? '还原' : '折叠' }}</span>
+            </el-button>
+          </el-tooltip>
         </div>
 
         <!-- 搜索结果 -->
@@ -68,7 +80,16 @@
         </div>
 
         <!-- 文件树 -->
-        <div v-else class="tree-wrap" v-loading="loadingTree" @contextmenu.prevent="openContextMenu(null, $event)">
+        <div
+          v-else
+          class="tree-wrap"
+          :class="{ 'drop-target-root': !!kbDraggingPath }"
+          v-loading="loadingTree"
+          @contextmenu.prevent="openContextMenu(null, $event)"
+          @dragover.prevent="onRootDragOver"
+          @dragoverleave="kbClearDropTarget"
+          @drop.prevent="onRootDrop"
+        >
           <FileTreeNode
             v-for="n in tree"
             :key="n.path"
@@ -78,6 +99,7 @@
             :dirty-path="dirtyPath"
             @open="requestOpen"
             @context="openContextMenu"
+            @drop="handleMoveFromNode"
           />
           <div v-if="!tree.length && !loadingTree" class="empty-side">
             <div class="empty-icon">📂</div>
@@ -194,15 +216,124 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, provide } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Refresh, DocumentAdd, FolderAdd, Fold } from '@element-plus/icons-vue'
 import dayjs from 'dayjs'
 import { marked } from 'marked'
 import FileTreeNode from '../components/FileTreeNode.vue'
 import { knowledgeApi } from '../utils/api'
 
 marked.setOptions({ gfm: true, breaks: true })
+
+// ========== 拖拽移动（provide 给递归 FileTreeNode） ==========
+const kbDraggingPath = ref('')
+const kbDropTargetPath = ref('')
+
+function kbStartDrag(path) {
+  kbDraggingPath.value = path
+  kbDropTargetPath.value = ''
+  ctx.value.visible = false
+}
+function kbSetDropTarget(path) {
+  if (kbDraggingPath.value && path !== kbDraggingPath.value) kbDropTargetPath.value = path
+}
+function kbClearDropTarget() { kbDropTargetPath.value = '' }
+function kbEndDrag() {
+  kbDraggingPath.value = ''
+  kbDropTargetPath.value = ''
+}
+provide('kbDraggingPath', kbDraggingPath)
+provide('kbDropTargetPath', kbDropTargetPath)
+provide('kbStartDrag', kbStartDrag)
+provide('kbSetDropTarget', kbSetDropTarget)
+provide('kbClearDropTarget', kbClearDropTarget)
+provide('kbEndDrag', kbEndDrag)
+
+// ========== 展开状态持久化 ==========
+const EXPANDED_KEY = 'kb_expanded'
+const LAST_FILE_KEY = 'kb_last_file'
+const collapsedSnapshot = ref(null) // Set | null，折叠前的快照
+
+function loadExpandedPaths() {
+  try {
+    const raw = localStorage.getItem(EXPANDED_KEY)
+    if (raw) {
+      const arr = JSON.parse(raw)
+      return new Set(Array.isArray(arr) ? arr : [])
+    }
+  } catch {}
+  return new Set()
+}
+const expandedPaths = ref(loadExpandedPaths())
+
+function persistExpanded() {
+  try { localStorage.setItem(EXPANDED_KEY, JSON.stringify(Array.from(expandedPaths.value))) } catch {}
+}
+
+function kbSetExpanded(path, expanded) {
+  if (expanded) {
+    expandedPaths.value.add(path)
+  } else {
+    expandedPaths.value.delete(path)
+  }
+  persistExpanded()
+}
+
+const kbCollapseSignal = ref({ seq: 0 })
+const kbRestoreSignal = ref({ seq: 0, snapshot: new Set() })
+
+function collapseAllTree() {
+  // 快照：localStorage 里记录的 + 所有顶层目录（默认展开，不在 localStorage）
+  const snap = new Set(expandedPaths.value)
+  for (const n of tree.value) if (n.type === 'dir') snap.add(n.path)
+  collapsedSnapshot.value = snap
+  expandedPaths.value.clear()
+  persistExpanded()
+  kbCollapseSignal.value = { seq: kbCollapseSignal.value.seq + 1 }
+}
+
+function restoreAllTree() {
+  if (!collapsedSnapshot.value) {
+    // 没有快照 → 全部展开
+    collapsedSnapshot.value = collectAllDirPaths(tree.value)
+  }
+  expandedPaths.value = new Set(collapsedSnapshot.value)
+  persistExpanded()
+  kbRestoreSignal.value = {
+    seq: kbRestoreSignal.value.seq + 1,
+    snapshot: new Set(collapsedSnapshot.value),
+  }
+  collapsedSnapshot.value = null
+}
+
+function collectAllDirPaths(nodes) {
+  const set = new Set()
+  for (const n of nodes) {
+    if (n.type === 'dir') {
+      set.add(n.path)
+      if (n.children?.length) {
+        for (const c of collectAllDirPaths(n.children)) set.add(c)
+      }
+    }
+  }
+  return set
+}
+
+provide('kbExpandedPaths', expandedPaths)
+provide('kbSetExpanded', kbSetExpanded)
+provide('kbCollapseSignal', kbCollapseSignal)
+provide('kbRestoreSignal', kbRestoreSignal)
+
+// activePath 持久化：打开文件时写入；加载时尝试恢复
+function persistActivePath() {
+  if (activePath.value) {
+    localStorage.setItem(LAST_FILE_KEY, activePath.value)
+  } else {
+    localStorage.removeItem(LAST_FILE_KEY)
+  }
+}
 
 // ========== 文件树 ==========
 const tree = ref([])
@@ -212,6 +343,8 @@ const loadingTree = ref(false)
 
 // ========== 编辑器 ==========
 const activePath = ref('')
+// 在 activePath 定义之后 watch
+watch(activePath, persistActivePath)
 const draft = ref('')
 const baseMtime = ref(null)
 const fileMeta = ref(null)
@@ -221,6 +354,21 @@ const saveState = ref('idle')   // idle | pending | saving | saved | error | con
 const mode = ref('preview')     // edit | split | preview
 const autoSave = ref(localStorage.getItem('kb_autosave') === '1')
 const mdInput = ref(null)
+const treeActionsRef = ref(null)
+const treeActionsCompact = ref(false)
+let _raf = null
+function checkCompact() {
+  cancelAnimationFrame(_raf)
+  _raf = requestAnimationFrame(() => {
+    const el = treeActionsRef.value
+    if (!el) return
+    const parent = el.parentElement
+    if (!parent) return
+    const avail = parent.clientWidth
+    // 5 个图标按钮(含分隔线)，每个按钮约 38px，加 padding ≈ 200
+    treeActionsCompact.value = avail < 210
+  })
+}
 
 let autoSaveTimer = null
 let suppressWatch = false
@@ -482,6 +630,66 @@ async function promptRename(node) {
   }
 }
 
+// ========== 拖拽移动 ==========
+async function handleMove(sourcePath, targetDir) {
+  if (!sourcePath) return
+  if (!targetDir && targetDir !== '') return
+  kbEndDrag()
+
+  // 解析源名称
+  const sourceName = sourcePath.includes('/') ? sourcePath.slice(sourcePath.lastIndexOf('/') + 1) : sourcePath
+  const newPath = targetDir ? `${targetDir}/${sourceName}` : sourceName
+
+  if (newPath === sourcePath) return
+
+  // 防循环：源是目录且目标在源内部
+  const srcIsDir = treeContainsDir(tree.value, sourcePath)
+  if (srcIsDir && targetDir && targetDir.startsWith(sourcePath + '/')) {
+    ElMessage.warning('不能拖到自身子目录')
+    return
+  }
+
+  try {
+    await knowledgeApi.rename(sourcePath, newPath)
+
+    // 同步当前打开文件路径
+    if (activePath.value === sourcePath) {
+      activePath.value = newPath
+    } else if (activePath.value.startsWith(sourcePath + '/')) {
+      activePath.value = newPath + activePath.value.slice(sourcePath.length)
+    }
+
+    await reloadTree()
+    ElMessage.success('已移动')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.detail || '移动失败')
+  }
+}
+
+// 递归查找某路径是否是文件夹
+function treeContainsDir(nodes, path) {
+  for (const n of nodes) {
+    if (n.path === path) return n.type === 'dir'
+    if (n.children?.length && treeContainsDir(n.children, path)) return true
+  }
+  return false
+}
+
+function handleMoveFromNode({ source, target }) {
+  handleMove(source, target)
+}
+
+function onRootDragOver(e) {
+  if (!kbDraggingPath.value) return
+  if (kbDropTargetPath.value) kbClearDropTarget()
+}
+
+function onRootDrop(e) {
+  const source = kbDraggingPath.value || e.dataTransfer.getData('text/plain')
+  if (!source) return
+  handleMove(source, '')
+}
+
 async function confirmDelete(node) {
   ctx.value.visible = false
   const isDir = node.type === 'dir'
@@ -684,18 +892,37 @@ function onBeforeUnload(e) {
 }
 
 // ========== 生命周期 ==========
-onMounted(() => {
-  reloadTree()
+onMounted(async () => {
+  await reloadTree()
+  // 恢复上次打开的文件（如果还在树里）
+  const lastFile = localStorage.getItem(LAST_FILE_KEY)
+  if (lastFile && treeContainsFile(tree.value, lastFile)) {
+    await loadFile(lastFile)
+  }
   document.addEventListener('click', closeMenu)
   document.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
+  window.addEventListener('resize', checkCompact)
+  // 初次 + DOM 更新后检查
+  checkCompact()
+  nextTick(() => { requestAnimationFrame(checkCompact) })
 })
+
+function treeContainsFile(nodes, path) {
+  for (const n of nodes) {
+    if (n.path === path) return true
+    if (n.type === 'dir' && n.children?.length && treeContainsFile(n.children, path)) return true
+  }
+  return false
+}
 
 onBeforeUnmount(() => {
   clearTimeout(autoSaveTimer)
+  cancelAnimationFrame(_raf)
   document.removeEventListener('click', closeMenu)
   document.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', onBeforeUnload)
+  window.removeEventListener('resize', checkCompact)
 })
 
 onBeforeRouteLeave(() => {
@@ -769,17 +996,41 @@ onBeforeRouteLeave(() => {
 .tree-actions {
   flex: none;
   display: flex;
-  gap: 4px;
-  padding: 6px 8px;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 6px;
   border-bottom: 1px solid var(--border-light);
+  flex-wrap: wrap;
+}
+.tree-actions .sep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  background: var(--border-color);
+  margin: 0 4px;
+}
+.tree-actions .label {
+  margin-left: 3px;
 }
 .tree-actions :deep(.el-button) { margin-left: 0; }
+
+/* 宽度不够时只显示图标，文字隐藏 */
+.tree-actions.compact .label { display: none; }
+.tree-actions.compact .sep { display: none; }
 
 .tree-wrap {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 6px;
+  border-radius: 8px;
+  transition: background 0.15s, outline 0.15s;
+}
+
+.tree-wrap.drop-target-root {
+  background: var(--primary-soft);
+  outline: 2px dashed var(--primary-color);
+  outline-offset: -2px;
 }
 
 .empty-side { padding: 40px 20px; text-align: center; color: var(--text-muted); }
