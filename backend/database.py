@@ -33,6 +33,8 @@ _TASK_COLUMN_MIGRATIONS = {
     "repeat_until": "DATETIME NULL",
     "repeat_count": "INT NULL",
     "repeat_done_count": "INT DEFAULT 0",
+    "duration": "INT DEFAULT 0",
+    "timer_started_at": "DATETIME NULL",
 }
 
 _LIST_COLUMN_MIGRATIONS = {

@@ -239,7 +239,7 @@
         <div class="advanced-grid">
           <label>
             <span>状态</span>
-            <el-select v-model="form.status" size="small">
+            <el-select v-model="form.status" size="small" @change="onStatusChange">
               <el-option v-for="s in statusOptions" :key="s" :label="s" :value="s" />
             </el-select>
           </label>
@@ -263,6 +263,50 @@
             <span>完成时间</span>
             <em>{{ formatDateTime(form.end_time) }}</em>
           </label>
+        </div>
+
+        <!-- 计时区块 -->
+        <div class="timer-block">
+          <div class="timer-row">
+            <span class="timer-label">
+              <el-icon style="margin-right:4px"><Timer /></el-icon>
+              计时
+            </span>
+            <div class="timer-display" :class="{ running: timerRunning }">
+              {{ formatTimer(timerDisplay) }}
+            </div>
+            <div class="timer-btns">
+              <template v-if="!timerRunning">
+                <el-button
+                  size="small"
+                  type="success"
+                  plain
+                  @click="startTimer"
+                  :disabled="!taskId || form.status === '已完成'"
+                >开始</el-button>
+              </template>
+              <template v-else>
+                <el-button
+                  size="small"
+                  type="warning"
+                  plain
+                  @click="pauseTimer"
+                >暂停</el-button>
+              </template>
+              <el-button
+                size="small"
+                plain
+                @click="resetTimer"
+                :disabled="!taskId"
+              >重置</el-button>
+            </div>
+          </div>
+          <div class="timer-sub">
+            累计时长 <b>{{ formatTimer(totalDuration) }}</b>
+            <span v-if="timerStartedAt" class="timer-since">
+              · {{ timerRunning ? '进行中' : '已暂停' }}
+            </span>
+          </div>
         </div>
       </el-collapse-item>
     </el-collapse>
@@ -288,9 +332,9 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Close, Delete, Calendar, ArrowRight } from '@element-plus/icons-vue'
+import { Close, Delete, Calendar, ArrowRight, Timer } from '@element-plus/icons-vue'
 import { marked } from 'marked'
 import dayjs from 'dayjs'
 import { taskApi, tagApi } from '../utils/api'
@@ -372,7 +416,9 @@ function buildSnapshot() {
     repeat_freq: form.value.repeat_freq,
     repeat_end_type: form.value.repeat_end_type,
     repeat_until: form.value.repeat_until,
-    repeat_count: form.value.repeat_count
+    repeat_count: form.value.repeat_count,
+    duration: form.value.duration,
+    timer_started_at: form.value.timer_started_at
   })
 }
 
@@ -456,6 +502,8 @@ function createBlank() {
     repeat_count: null,
     created_at: null,
     end_time: null,
+    duration: 0,
+    timer_started_at: null,
     tags: []
   }
 }
@@ -489,7 +537,11 @@ function fillForm(task) {
     repeat_until: task.repeat_until || null,
     repeat_count: task.repeat_count ?? null,
     created_at: task.created_at || null,
-    end_time: task.end_time || null
+    end_time: task.end_time || null,
+    duration: task.duration ?? 0,
+    timer_started_at: task.timer_started_at
+      ? dayjs(task.timer_started_at).format('YYYY-MM-DDTHH:mm:ss')
+      : null
   }
   localTags.value = task.tags ? [...task.tags] : []
   children.value = task.children ? [...task.children] : []
@@ -500,36 +552,189 @@ watch(() => props.defaultDate, () => {
   if (!props.task) fillForm(null)
 })
 
+// === 计时逻辑 ===
+const timerRunning = ref(false)
+let timerIntervalId = null
+
+// 全局注册表：{ taskId: { duration, timer_started_at } }
+// 用于页面关闭时自动停止计时
+function ensureRegistry() {
+  if (!window.__timingRegistry) window.__timingRegistry = {}
+  return window.__timingRegistry
+}
+function registerTiming() {
+  if (!taskId.value || !form.value.timer_started_at) return
+  ensureRegistry()[taskId.value] = {
+    duration: form.value.duration || 0,
+    timer_started_at: form.value.timer_started_at
+  }
+}
+function unregisterTiming() {
+  if (!taskId.value) return
+  const reg = ensureRegistry()
+  if (reg[taskId.value]) delete reg[taskId.value]
+}
+function updateRegistry() {
+  if (taskId.value && form.value.timer_started_at) {
+    registerTiming()
+  } else {
+    unregisterTiming()
+  }
+}
+
+function getTimerElapsed() {
+  if (!form.value.timer_started_at) return 0
+  const start = dayjs(form.value.timer_started_at)
+  return Math.max(0, Math.floor((Date.now() - start.valueOf()) / 1000))
+}
+
+const timerStartedAt = computed(() => form.value.timer_started_at)
+const timerDisplay = computed(() => (form.value.duration || 0) + getTimerElapsed())
+const totalDuration = computed(() => form.value.duration || 0)
+
+function formatTimer(totalSeconds) {
+  if (!totalSeconds || totalSeconds < 0) totalSeconds = 0
+  const h = Math.floor(totalSeconds / 3600)
+  const m = Math.floor((totalSeconds % 3600) / 60)
+  const s = totalSeconds % 60
+  const pad = (n) => String(n).padStart(2, '0')
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
+}
+
+function startTimerTick() {
+  stopTimerTick()
+  timerIntervalId = setInterval(() => {
+    // 触发 computed 重算
+  }, 1000)
+}
+function stopTimerTick() {
+  if (timerIntervalId) {
+    clearInterval(timerIntervalId)
+    timerIntervalId = null
+  }
+}
+
+function startTimer() {
+  if (!taskId.value) return
+  form.value.timer_started_at = dayjs().format('YYYY-MM-DDTHH:mm:ss')
+  // 开始计时自动切状态为进行中
+  if (form.value.status !== '已完成' && form.value.status !== '进行中') {
+    form.value.status = '进行中'
+  }
+  timerRunning.value = true
+  startTimerTick()
+  updateRegistry()
+}
+
+function pauseTimer() {
+  // 累加已过时长到 duration
+  const elapsed = getTimerElapsed()
+  if (elapsed > 0) {
+    form.value.duration = (form.value.duration || 0) + elapsed
+  }
+  form.value.timer_started_at = null
+  timerRunning.value = false
+  stopTimerTick()
+  updateRegistry()
+}
+
+function resetTimer() {
+  form.value.duration = 0
+  form.value.timer_started_at = null
+  timerRunning.value = false
+  stopTimerTick()
+  updateRegistry()
+}
+
+function onStatusChange() {
+  // 如果状态改为非进行中，停止计时
+  if (form.value.status !== '进行中' && timerRunning.value) {
+    pauseTimer()
+  }
+  // 如果改为进行中，恢复计时
+  if (form.value.status === '进行中' && !timerRunning.value && form.value.timer_started_at) {
+    timerRunning.value = true
+    startTimerTick()
+  }
+}
+
+// 监听 timer_started_at 的变化自动管理计时器
+watch(() => form.value.timer_started_at, (val) => {
+  if (val && !timerRunning.value) {
+    timerRunning.value = true
+    startTimerTick()
+  } else if (!val && timerRunning.value) {
+    timerRunning.value = false
+    stopTimerTick()
+  }
+}, { immediate: true })
+
+// 切换任务/清空时重置计时器状态
+watch(() => props.task?.id, () => {
+  timerRunning.value = false
+  stopTimerTick()
+  // 新任务如果正在计时，自动恢复
+  if (props.task?.id && props.task.timer_started_at) {
+    // fillForm 后 form.value.timer_started_at 已有值，上面的 watch 会自动启动
+  }
+}, { flush: 'sync' })
+
+onUnmounted(() => {
+  stopTimerTick()
+})
+
 // 切到"只记录"清单时，记录必须有日期
 watch(recordMode, (val) => {
   if (val && !form.value.planned_time) hasSchedule.value = true
 })
 
-const payload = () => ({
-  title: form.value.title.trim(),
-  content: form.value.content,
-  priority: form.value.priority,
-  quadrant: form.value.quadrant || null,
-  workload_type: form.value.workload_type,
-  status: form.value.status,
-  is_milestone: form.value.is_milestone,
-  planned_time: form.value.planned_time,
-  time_end: form.value.time_end,
-  reminder_offset: form.value.reminder_offset,
-  reminder_at: form.value.reminder_at,
-  repeat_freq: form.value.repeat_freq,
-  repeat_end_type: form.value.repeat_end_type,
-  repeat_until: form.value.repeat_until,
-  repeat_count: form.value.repeat_count,
-  list_id: form.value.list_id || null,
-  parent_id: form.value.parent_id || null
-})
+const payload = () => {
+  // 如果计时还在运行（timer_started_at 非空），先把前端显示的总时长传给后端
+  // 后端会自己计算 elapsed 并累加。这里传的是前端累计 duration（不含未保存的 running 时间）
+  // 如果用户按"暂停"再"保存"，duration 已在前端累加完成；如果直接"保存"，后端补算剩余 elapsed
+  let durationToSave = form.value.duration || 0
+  let timerStartedToSave = form.value.timer_started_at || null
+  return {
+    title: form.value.title.trim(),
+    content: form.value.content,
+    priority: form.value.priority,
+    quadrant: form.value.quadrant || null,
+    workload_type: form.value.workload_type,
+    status: form.value.status,
+    is_milestone: form.value.is_milestone,
+    planned_time: form.value.planned_time,
+    time_end: form.value.time_end,
+    reminder_offset: form.value.reminder_offset,
+    reminder_at: form.value.reminder_at,
+    repeat_freq: form.value.repeat_freq,
+    repeat_end_type: form.value.repeat_end_type,
+    repeat_until: form.value.repeat_until,
+    repeat_count: form.value.repeat_count,
+    list_id: form.value.list_id || null,
+    parent_id: form.value.parent_id || null,
+    duration: durationToSave,
+    timer_started_at: timerStartedToSave
+  }
+}
 
 async function save() {
   if (!form.value.title.trim()) {
     ElMessage.warning('请填写任务标题')
     return
   }
+
+  // === 保存前：如果计时正在运行，先把 running 段结算到 duration ===
+  if (form.value.timer_started_at) {
+    const elapsed = getTimerElapsed()
+    if (elapsed > 0) {
+      form.value.duration = (form.value.duration || 0) + elapsed
+    }
+    // 重置起点为当前时刻，保持计时继续但不重复累加
+    form.value.timer_started_at = dayjs().format('YYYY-MM-DDTHH:mm:ss')
+  }
+
+  updateRegistry() // 保存后注册表同步最新起点
+
   saving.value = true
   try {
     let saved
@@ -555,6 +760,22 @@ async function save() {
 
 async function toggleComplete(val) {
   if (!taskId.value) return
+
+  // 勾选完成：如果计时中，先停计时并累加时长
+  if (val && form.value.timer_started_at) {
+    const elapsed = getTimerElapsed()
+    if (elapsed > 0) {
+      form.value.duration = (form.value.duration || 0) + elapsed
+    }
+    form.value.timer_started_at = null
+    await taskApi.updateTask(taskId.value, {
+      duration: form.value.duration,
+      timer_started_at: null
+    })
+    timerRunning.value = false
+    stopTimerTick()
+  }
+
   try {
     const updated = await taskApi.complete(taskId.value, val)
     form.value.status = updated.status
@@ -1186,5 +1407,75 @@ watch(() => props.task, async (val, oldVal) => {
   .advanced-grid {
     grid-template-columns: 1fr;
   }
+}
+
+.timer-block {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-color);
+}
+
+.timer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.timer-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+}
+
+.timer-display {
+  font-family: 'SF Mono', Consolas, Monaco, monospace;
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--text-regular);
+  letter-spacing: 1px;
+  min-width: 90px;
+  text-align: center;
+  padding: 2px 10px;
+  background: var(--bg-sunken);
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  transition: all 0.3s;
+}
+
+.timer-display.running {
+  color: #52c41a;
+  border-color: #52c41a;
+  background: rgba(82, 196, 26, 0.08);
+  animation: timer-pulse 2s ease-in-out infinite;
+}
+
+@keyframes timer-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(82, 196, 26, 0); }
+  50% { box-shadow: 0 0 0 6px rgba(82, 196, 26, 0.15); }
+}
+
+.timer-btns {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.timer-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.timer-sub b {
+  font-family: 'SF Mono', Consolas, Monaco, monospace;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.timer-since {
+  margin-left: 4px;
 }
 </style>

@@ -293,6 +293,55 @@
             </div>
           </div>
 
+          <!-- 进行中 -->
+          <div v-if="inProgressTasks.length" class="task-group">
+            <div class="group-title in-progress">
+              进行中 <span>{{ inProgressTasks.length }}</span>
+            </div>
+            <div
+              v-for="task in inProgressRows"
+              :key="task.id"
+              class="task-row"
+              :class="{ milestone: task.is_milestone, subtask: task.__depth === 1, 'timer-active': isTaskRunning(task) }"
+              @click="openTask(task)"
+            >
+              <button
+                v-if="task.__depth === 0 && childCount(task.id)"
+                type="button"
+                class="tree-toggle"
+                :title="isCollapsed(task.id) ? '展开子任务' : '折叠子任务'"
+                @click.stop="toggleCollapse(task.id)"
+              >
+                <el-icon><ArrowDown v-if="!isCollapsed(task.id)" /><ArrowRight v-else /></el-icon>
+              </button>
+              <span v-else-if="task.__depth === 0" class="tree-toggle placeholder"></span>
+              <el-checkbox
+                :model-value="false"
+                class="row-check"
+                @click.stop
+                @change="(v) => toggleComplete(task, v)"
+              />
+              <span class="priority-dot" :class="task.priority.toLowerCase()"></span>
+              <div class="row-main">
+                <div class="row-title">{{ task.title }}</div>
+                <div class="row-meta">
+                  <span v-if="task.planned_time" class="row-time">{{ formatDay(task.planned_time) }}</span>
+                  <span class="row-chip in-progress-chip">进行中</span>
+                  <span class="row-timer" :class="{ active: isTaskRunning(task) }">
+                    {{ formatTimer(getTaskElapsed(task)) }}
+                  </span>
+                  <span v-if="task.template_id" class="row-chip checklist">检查单</span>
+                  <span v-for="tag in task.tags" :key="tag.id" class="row-tag">
+                    #{{ tag.tag_name }}
+                  </span>
+                </div>
+              </div>
+              <el-button v-if="task.__depth === 0" link size="small" class="row-action" @click.stop="archiveTask(task)">
+                <el-icon><Collection /></el-icon>
+              </el-button>
+            </div>
+          </div>
+
           <div v-if="partialTasks.length" class="task-group">
             <div class="group-title warning">
               挂起任务 <span>{{ partialTasks.length }}</span>
@@ -739,7 +788,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -815,6 +864,7 @@ function addQuickTag() {
 const wbTasks = ref([])
 const wbSuspended = ref([])
 const overdueTasks = ref([])
+const rawOverdue = ref([])
 const stats = ref({ total: 0, completed: 0, overdue: 0, suspended: 0, progress: 0 })
 const upcomingTasks = ref([])
 const rawUpcoming = ref([])
@@ -843,6 +893,7 @@ const dragRow = ref(null)
 const dragOverId = ref(null)
 
 const overdueRows = computed(() => buildRows(overdueTasks.value))
+const inProgressRows = computed(() => buildRows(inProgressTasks.value))
 const partialRows = computed(() => buildRows(partialTasks.value))
 const pendingRows = computed(() => buildRows(pendingTasks.value))
 const listRows = computed(() => buildRows(listTasks.value))
@@ -957,15 +1008,119 @@ const headSub = computed(() => {
   return '清单内的任务'
 })
 
+const inProgressTasks = computed(() => {
+  const fromTasks = wbTasks.value.filter(t => t.status === '进行中')
+  const fromOverdue = rawOverdue.value.filter(t => t.status === '进行中')
+  // 合并去重（同一 id 只保留一份）
+  const seen = new Set()
+  const merged = []
+  for (const t of [...fromTasks, ...fromOverdue]) {
+    if (!seen.has(t.id)) { seen.add(t.id); merged.push(t) }
+  }
+  return sortTasks(merged)
+})
 const partialTasks = computed(() =>
-  sortTasks(wbSuspended.value.filter(t => t.status === '完成部分（挂起）'))
+  sortTasks(wbSuspended.value.filter(
+    t => t.status === '完成部分（挂起）' || t.status === '已挂起（停滞）'
+  ))
 )
 const pendingTasks = computed(() =>
-  sortTasks(wbTasks.value.filter(t => t.status !== '已完成' && t.status !== '完成部分（挂起）'))
+  sortTasks(wbTasks.value.filter(
+    t => t.status !== '已完成' &&
+         t.status !== '完成部分（挂起）' &&
+         t.status !== '已挂起（停滞）' &&
+         t.status !== '进行中'
+  ))
 )
 const completedTasks = computed(() =>
   sortTasks(wbTasks.value.filter(t => t.status === '已完成'))
 )
+
+// === 全局计时 tick：每秒刷新进行中任务的计时显示 ===
+const tick = ref(0)
+let tickTimer = null
+function startTickTimer() {
+  stopTickTimer()
+  tickTimer = setInterval(() => { tick.value++ }, 1000)
+}
+function stopTickTimer() {
+  if (tickTimer) { clearInterval(tickTimer); tickTimer = null }
+}
+
+// 全局计时 tick 变化时强制重新计算 elapsed（通过访问 tick.value）
+// 任何用到 elapsed 的 computed 都要依赖 tick
+// === 全局自动挂起：页面关闭/隐藏时停计时 ===
+function flushTimingOnUnload() {
+  const reg = window.__timingRegistry
+  if (!reg || typeof reg !== 'object') return
+  const entries = Object.entries(reg)
+  if (!entries.length) return
+  // 清空注册表，防止重复提交
+  window.__timingRegistry = {}
+
+  // 批量发送停计时 + 切挂起（用 keepalive 确保页面关闭也能送达）
+  for (const [taskId, info] of entries) {
+    try {
+      const start = dayjs(info.timer_started_at)
+      const elapsed = Math.max(0, Math.floor((Date.now() - start.valueOf()) / 1000))
+      const newDuration = (info.duration || 0) + elapsed
+      fetch(`/api/todo/tasks/${taskId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          duration: newDuration,
+          timer_started_at: null,
+          status: '已挂起（停滞）'
+        }),
+        keepalive: true
+      })
+    } catch (e) { /* ignore network error on unload */ }
+  }
+}
+
+onMounted(() => {
+  loadLists()
+  load()
+  startTickTimer()
+  window.addEventListener('beforeunload', flushTimingOnUnload)
+  document.addEventListener('visibilitychange', flushTimingOnVisibility)
+})
+onUnmounted(() => {
+  stopTickTimer()
+  window.removeEventListener('beforeunload', flushTimingOnUnload)
+  document.removeEventListener('visibilitychange', flushTimingOnVisibility)
+})
+
+function flushTimingOnVisibility() {
+  if (document.visibilityState === 'hidden') {
+    flushTimingOnUnload()
+    // 隐藏后自动刷新，回来时看到最新的挂起状态
+    setTimeout(() => load(), 0)
+  }
+}
+
+function getTaskElapsed(task) {
+  if (!task.timer_started_at) return task.duration || 0
+  const base = task.duration || 0
+  const start = dayjs(task.timer_started_at)
+  const running = Math.max(0, Math.floor((Date.now() - start.valueOf()) / 1000))
+  // 依赖 tick 触发重算
+  void tick.value
+  return base + running
+}
+
+function formatTimer(totalSeconds) {
+  if (!totalSeconds || totalSeconds < 0) totalSeconds = 0
+  const h = Math.floor(totalSeconds / 3600)
+  const m = Math.floor((totalSeconds % 3600) / 60)
+  const s = totalSeconds % 60
+  const pad = (n) => String(n).padStart(2, '0')
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
+}
+
+function isTaskRunning(task) {
+  return task.status === '进行中' && !!task.timer_started_at
+}
 
 // 挂起页面：分两组
 const partialSuspended = computed(() =>
@@ -1090,7 +1245,10 @@ async function load() {
       const data = await taskApi.getWorkbench(selectedDate.value, params)
       wbTasks.value = data.tasks.filter(matchesTaskFilter)
       wbSuspended.value = data.suspended.filter(matchesTaskFilter)
-      overdueTasks.value = sortTasks(data.overdue.filter(matchesTaskFilter))
+      rawOverdue.value = data.overdue.filter(matchesTaskFilter)
+      overdueTasks.value = sortTasks(
+        rawOverdue.value.filter(t => t.status !== '进行中')
+      )
       stats.value = data.stats
     } else if (mode.value === 'upcoming') {
       const start = dayjs().format('YYYY-MM-DD')
@@ -1138,6 +1296,22 @@ async function load() {
       listTasks.value = res.tasks
     }
     await loadChildren()
+
+    // === 自动启动计时：status=进行中 但 timer_started_at 为空的任务，自动补 now ===
+    if (mode.value === 'date') {
+      const allShown = [
+        ...wbTasks.value, ...wbSuspended.value, ...overdueTasks.value
+      ].filter(t => t.status === '进行中' && !t.timer_started_at)
+      if (allShown.length) {
+        const now = dayjs().format('YYYY-MM-DDTHH:mm:ss')
+        for (const t of allShown) {
+          try {
+            await taskApi.updateTask(t.id, { timer_started_at: now })
+            t.timer_started_at = now // 本地同步
+          } catch (e) { /* 静默失败 */ }
+        }
+      }
+    }
   } catch (e) {
     ElMessage.error('加载任务失败')
   } finally {
@@ -1300,6 +1474,16 @@ async function quickAdd() {
 
 async function toggleComplete(task, completed) {
   try {
+    // 勾选完成：如果计时中，先停计时并累加时长
+    if (completed && task.timer_started_at) {
+      const start = dayjs(task.timer_started_at)
+      const elapsed = Math.max(0, Math.floor((Date.now() - start.valueOf()) / 1000))
+      const newDuration = (task.duration || 0) + elapsed
+      await taskApi.updateTask(task.id, {
+        duration: newDuration,
+        timer_started_at: null
+      })
+    }
     await taskApi.complete(task.id, completed)
     load()
     if (editorVisible.value && editingTask.value?.id === task.id) {
@@ -1403,11 +1587,6 @@ async function removeList(item) {
     if (e !== 'cancel') ElMessage.error('删除失败')
   }
 }
-
-onMounted(() => {
-  loadLists()
-  load()
-})
 </script>
 
 <style scoped>
@@ -1731,6 +1910,10 @@ onMounted(() => {
   color: var(--text-faint);
 }
 
+.group-title.in-progress {
+  color: var(--primary-color);
+}
+
 .task-row {
   display: flex;
   align-items: center;
@@ -1838,6 +2021,38 @@ onMounted(() => {
 .row-chip.record {
   background: var(--record-bg);
   color: var(--record-text);
+}
+
+.row-chip.in-progress-chip {
+  background: rgba(64, 158, 255, 0.12);
+  color: var(--primary-color);
+  border: 1px solid rgba(64, 158, 255, 0.3);
+  font-weight: 500;
+}
+
+.row-timer {
+  font-family: 'SF Mono', Consolas, Monaco, monospace;
+  font-size: 12px;
+  color: var(--text-faint);
+  padding: 1px 6px;
+  background: var(--bg-sunken);
+  border-radius: 4px;
+}
+
+.row-timer.active {
+  color: #52c41a;
+  background: rgba(82, 196, 26, 0.1);
+  font-weight: 600;
+  animation: row-timer-pulse 2s ease-in-out infinite;
+}
+
+@keyframes row-timer-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
+.task-row.timer-active {
+  border-left: 3px solid var(--primary-color);
 }
 
 .record-badge {

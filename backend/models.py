@@ -110,6 +110,10 @@ class TodoTask(Base):
     is_template = Column(Boolean, default=False, comment="是否为检查单模板（含模板条目）")
     template_id = Column(Integer, nullable=True, comment="来源检查单模板ID")
 
+    # 计时：累计秒数 + 当前计时开始时间（非空表示正在计时）
+    duration = Column(Integer, default=0, comment="累计计时时长（秒）")
+    timer_started_at = Column(DateTime, nullable=True, comment="当前计时开始时间，非空表示正在计时中")
+
     # 元数据
     created_at = Column(DateTime, default=datetime.now, comment="创建时间")
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now, comment="更新时间")

@@ -455,6 +455,7 @@ def update_task(db: Session, task_id: int, task_update: schemas.TaskUpdate) -> O
         return None
 
     update_data = task_update.model_dump(exclude_unset=True)
+
     for field, value in update_data.items():
         setattr(db_task, field, value)
 

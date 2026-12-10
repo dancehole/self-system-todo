@@ -197,6 +197,8 @@ class TaskBase(BaseModel):
     sort_order: Optional[int] = Field(0, description="排序")
     is_template: Optional[bool] = Field(False, description="是否为检查单模板数据")
     template_id: Optional[int] = Field(None, description="来源检查单模板ID")
+    duration: Optional[int] = Field(0, description="累计计时时长（秒）")
+    timer_started_at: Optional[datetime] = Field(None, description="当前计时开始时间，非空表示正在计时")
 
 # 创建任务
 class TaskCreate(TaskBase):
@@ -230,6 +232,8 @@ class TaskUpdate(BaseModel):
     archived_at: Optional[datetime] = None
     is_template: Optional[bool] = None
     template_id: Optional[int] = None
+    duration: Optional[int] = None
+    timer_started_at: Optional[datetime] = None
 
 # 任务响应
 class TaskResponse(TaskBase):
