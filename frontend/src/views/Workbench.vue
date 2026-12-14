@@ -103,8 +103,26 @@
         </el-select>
       </header>
 
-      <!-- 今日进度 -->
-      <div v-if="mode === 'date'" class="progress-card">
+      <!-- 休眠任务面板：有正在休眠的进行中任务时优先显示 -->
+      <div v-if="mode === 'date' && sleepingTasks.length" class="sleeping-card">
+        <div class="sleeping-header">
+          <span class="sleeping-title">⏸️ 继续进行 ({{ sleepingTasks.length }})</span>
+          <span class="sleeping-hint">上次正在做，因退出/切换被暂停</span>
+        </div>
+        <div class="sleeping-list">
+          <div v-for="t in sleepingTasks" :key="t.id" class="sleeping-row">
+            <span class="sleeping-title-cell" :title="t.title">{{ t.title }}</span>
+            <div class="sleeping-actions">
+              <el-button size="small" type="primary" link @click="resumeTask(t)">继续进行</el-button>
+              <el-button size="small" link @click="toggleComplete(t, true)">完成</el-button>
+              <el-button size="small" link @click="suspendTask(t)">挂起</el-button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 今日进度（无休眠任务时显示） -->
+      <div v-else-if="mode === 'date'" class="progress-card">
         <div class="progress-info">
           <span class="progress-num">{{ stats.completed }}/{{ stats.total }}</span>
           <span class="progress-label">今日完成</span>
@@ -1011,7 +1029,6 @@ const headSub = computed(() => {
 const inProgressTasks = computed(() => {
   const fromTasks = wbTasks.value.filter(t => t.status === '进行中')
   const fromOverdue = rawOverdue.value.filter(t => t.status === '进行中')
-  // 合并去重（同一 id 只保留一份）
   const seen = new Set()
   const merged = []
   for (const t of [...fromTasks, ...fromOverdue]) {
@@ -1019,6 +1036,12 @@ const inProgressTasks = computed(() => {
   }
   return sortTasks(merged)
 })
+
+// 休眠中：status=进行中 但 timer_started_at 为空（上次正在做，因退出/切换/暂停中断）
+const sleepingTasks = computed(() =>
+  inProgressTasks.value.filter(t => !t.timer_started_at)
+)
+
 const partialTasks = computed(() =>
   sortTasks(wbSuspended.value.filter(
     t => t.status === '完成部分（挂起）' || t.status === '已挂起（停滞）'
@@ -1494,6 +1517,40 @@ async function toggleComplete(task, completed) {
   }
 }
 
+// 休眠任务：继续进行 → 开始计时
+async function resumeTask(task) {
+  try {
+    await taskApi.updateTask(task.id, {
+      status: '进行中',
+      timer_started_at: dayjs().format('YYYY-MM-DDTHH:mm:ss')
+    })
+    // 注册到全局计时注册表，让后续 beforeunload 能捕获
+    if (!window.__timingRegistry) window.__timingRegistry = {}
+    window.__timingRegistry[task.id] = {
+      duration: task.duration || 0,
+      timer_started_at: dayjs().format('YYYY-MM-DDTHH:mm:ss')
+    }
+    ElMessage.success('已开始计时')
+    load()
+  } catch (e) {
+    ElMessage.error('操作失败')
+  }
+}
+
+// 休眠任务：确定挂起 → 改成已挂起停滞
+async function suspendTask(task) {
+  try {
+    await taskApi.updateTask(task.id, {
+      status: '已挂起（停滞）',
+      timer_started_at: null
+    })
+    ElMessage.success('已挂起')
+    load()
+  } catch (e) {
+    ElMessage.error('操作失败')
+  }
+}
+
 async function archiveTask(task) {
   try {
     await taskApi.archive(task.id)
@@ -1747,6 +1804,63 @@ async function removeList(item) {
   color: var(--text-secondary);
   min-width: 84px;
   text-align: center;
+}
+
+/* 休眠任务面板 */
+.sleeping-card {
+  margin-top: 16px;
+  background: linear-gradient(135deg, rgba(245,158,11,0.08) 0%, rgba(245,158,11,0.02) 100%);
+  border: 1px solid rgba(245,158,11,0.25);
+  border-radius: 10px;
+  padding: 12px 16px;
+}
+.sleeping-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.sleeping-title {
+  font-weight: 600;
+  font-size: 14px;
+  color: #d97706;
+}
+.sleeping-hint {
+  font-size: 12px;
+  color: #909399;
+}
+.sleeping-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sleeping-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  transition: all .15s;
+}
+.sleeping-row:hover {
+  border-color: rgba(245,158,11,0.45);
+}
+.sleeping-title-cell {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.sleeping-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .progress-card {

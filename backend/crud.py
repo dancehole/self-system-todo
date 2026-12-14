@@ -38,13 +38,26 @@ def _sync_reminder(task: models.TodoTask) -> None:
 
 
 def _advance_repeat(task: models.TodoTask) -> bool:
-    """重复任务完成时推进到下一次；返回是否已推进（False 表示重复已结束）。"""
+    """
+    重复任务完成时推进到下一次；返回是否已推进（False 表示重复已结束）。
+    采用"冰释前嫌"策略：无论逾期多久，直接跳到从今天起的下一个周期点。
+    """
     freq = task.repeat_freq
     if freq not in _REPEAT_FREQS:
         return False
 
-    base = task.planned_time or datetime.now()
-    next_time = _advance_by_freq(base, freq)
+    now = datetime.now()
+    old = task.planned_time or now
+
+    # 从"今天"开始找下一个周期点：保留原任务的 hour:minute，日期必须严格 > 今天
+    candidate = now.replace(
+        hour=old.hour, minute=old.minute,
+        second=0, microsecond=0
+    )
+    if candidate.date() <= now.date():
+        candidate = _advance_by_freq(candidate, freq)
+    next_time = candidate
+
     done_count = (task.repeat_done_count or 0) + 1
 
     # 结束条件判断
@@ -59,7 +72,15 @@ def _advance_repeat(task: models.TodoTask) -> bool:
             return False
 
     if task.time_end:
-        task.time_end = _advance_by_freq(task.time_end, freq)
+        # time_end 也用同样策略跳到今天之后
+        old_end = task.time_end
+        end_candidate = now.replace(
+            hour=old_end.hour, minute=old_end.minute,
+            second=0, microsecond=0
+        )
+        if end_candidate.date() <= now.date():
+            end_candidate = _advance_by_freq(end_candidate, freq)
+        task.time_end = end_candidate
     task.planned_time = next_time
     task.repeat_done_count = done_count
     task.reminder_at = None

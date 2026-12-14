@@ -244,7 +244,23 @@
             </el-select>
           </label>
           <label>
-            <span>工作量</span>
+            <span>工作量
+              <el-tooltip placement="bottom" effect="light" :show-after="200">
+                <template #content>
+                  <div style="max-width:340px;line-height:1.7;font-size:13px">
+                    <div style="font-weight:600;margin-bottom:4px;color:#e6a23c">⚡ 2 分钟内能完成的事</div>
+                    <div style="margin-bottom:10px">比如订机票、打电话 — <b>不要记 todo</b>，现在立刻就做，没有记录的意义。</div>
+                    <div style="font-weight:600;margin-bottom:4px;color:#409eff">📌 短期任务（2–10 min）</div>
+                    <div style="margin-bottom:10px">知道具体多久能完成（上课 40min、面试 30min）— <b>不需要计时</b>，时间已明确。</div>
+                    <div style="font-weight:600;margin-bottom:4px;color:#67c23a">🎯 中期任务（30 min–7 天）</div>
+                    <div style="margin-bottom:10px">不确定花多久，但有明确完成标志（整理资料完成为止、做计划并发出去等）— <b>需要计时</b>。</div>
+                    <div style="font-weight:600;margin-bottom:4px;color:#909399">♾️ 长期任务（1 天以上）</div>
+                    <div>无明确完成 flag，需长期迭代维护（小红书运营、互联网项目等）— <b>需要计时</b>。</div>
+                  </div>
+                </template>
+                <el-icon style="cursor:help;color:#a8abb2;vertical-align:middle;margin-left:3px" size="13"><QuestionFilled /></el-icon>
+              </el-tooltip>
+            </span>
             <el-select v-model="form.workload_type" size="small">
               <el-option v-for="w in workloadOptions" :key="w" :label="w" :value="w" />
             </el-select>
@@ -265,8 +281,8 @@
           </label>
         </div>
 
-        <!-- 计时区块 -->
-        <div class="timer-block">
+        <!-- 计时区块：仅中期/长期任务显示 -->
+        <div class="timer-block" v-if="form.workload_type === '中期任务' || form.workload_type === '长期任务'">
           <div class="timer-row">
             <span class="timer-label">
               <el-icon style="margin-right:4px"><Timer /></el-icon>
@@ -334,7 +350,7 @@
 <script setup>
 import { ref, computed, watch, nextTick, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Close, Delete, Calendar, ArrowRight, Timer } from '@element-plus/icons-vue'
+import { Close, Delete, Calendar, ArrowRight, Timer, QuestionFilled } from '@element-plus/icons-vue'
 import { marked } from 'marked'
 import dayjs from 'dayjs'
 import { taskApi, tagApi } from '../utils/api'
